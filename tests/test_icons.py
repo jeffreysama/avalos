@@ -228,7 +228,10 @@ class Fastfetch(unittest.TestCase):
 
     def setUp(self):
         self.src = read("configs/fastfetch/config.jsonc")
-        self.keys = dict(re.findall(r'\{ "type": "(\w+)",\s+"key": "([^"]*)"', self.src))
+        found = re.findall(r'\{ "type": "(\w+)",\s+"key": "([^"]*)"', self.src)
+        # la fila OS es un módulo `command` (ejecuta avalos-version --line): se cuenta como «os»; solo puede haber una
+        self.assertEqual([m for m, _ in found].count("command"), 1)
+        self.keys = {("os" if module == "command" else module): key for module, key in found}
 
     def test_all_thirteen_rows_have_an_nf_md_icon(self):
         self.assertEqual(set(self.keys), set(self.MODULES))

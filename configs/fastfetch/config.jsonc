@@ -22,7 +22,9 @@
     { "type": "title",    "format": "{user-name}@{host-name}" },
     "separator",
 
-    { "type": "os",       "key": "\udb80\udf3d OS",            "format": "AvalOS {build-id}" },
+    // OS: la versión REAL (el commit de sync) y, entre paréntesis, el build de la ISO si la hay. La calcula
+    // avalos-version, que llega con la sync, así que se mantiene al día sin tocar esta config; sin él, «AvalOS».
+    { "type": "command", "key": "\udb80\udf3d OS",         "text": "avalos-version --line 2>/dev/null || echo AvalOS" },
     { "type": "host",     "key": "\udb80\uddc4 Host" },
     { "type": "kernel",   "key": "\udb81\ude1a Kernel" },
     { "type": "uptime",   "key": "\udb81\udd1f Uptime \uf55f" },

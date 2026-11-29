@@ -10,6 +10,8 @@ Cada script se compara con ese hash: «cambiado» significa que el archivo insta
 Uso:  avalos-version            resumen legible (en el idioma del sistema)
       avalos-version --short    solo el build (código de salida 1 si el sistema no tiene sello)
       avalos-version --json     lo mismo en JSON, para pegarlo en un informe
+      avalos-version --line     una sola línea con la versión REAL, la que muestra la fila OS de fastfetch:
+                                «AvalOS <commit de sync> (ISO <build>)»; siempre sale 0, nunca falla
 """
 import argparse
 import hashlib
@@ -149,6 +151,21 @@ def collect() -> dict:
     }
 
 
+def os_line(build, pins: dict) -> str:
+    """La fila OS de fastfetch. La versión REAL del sistema es el commit al que está sincronizado (el pin de
+    avalos-update-helper y avalos-update, el mismo que vigila el Doctor): dice qué código corre de verdad, y sirve
+    para comparar con el repo al hacer chequeos. El build de la ISO con la que se instaló, si la hay, va entre
+    paréntesis: es de dónde viene, no en qué punto está. Si los dos pines no coinciden se ve a simple vista."""
+    helper, update = pins.get("helper"), pins.get("update")
+    if helper and update and helper != update:
+        sync = f"{helper[:7]} ≠ {update[:7]}"
+    else:
+        sync = (helper or update or "")[:7]
+    if sync and build:
+        return f"AvalOS {sync} (ISO {build})"
+    return f"AvalOS {sync or build}" if (sync or build) else "AvalOS"
+
+
 # ── salida ───────────────────────────────────────────────────────────────────────────────────────
 def render(info: dict, s: dict) -> str:
     out = []
@@ -180,7 +197,15 @@ def main(argv=None) -> int:
     group = ap.add_mutually_exclusive_group()
     group.add_argument("--short", action="store_true", help="solo el build (salida 1 si no hay sello)")
     group.add_argument("--json", action="store_true", help="salida en JSON")
+    group.add_argument("--line", action="store_true", help="una sola línea con la versión real (para fastfetch)")
     args = ap.parse_args(argv)
+    if args.line:
+        # Lo llama fastfetch en cada ejecución: barato (no calcula los hashes de los scripts) y a prueba de todo.
+        try:
+            print(os_line(parse_build(_read(BUILD_FILE)).get("AVALOS_BUILD") or None, sync_pins()))
+        except Exception:   # noqa: BLE001 — una fila de fastfetch nunca debe romperse por esto
+            print("AvalOS")
+        return 0
     info = collect()
     if args.short:
         if info["build"]:

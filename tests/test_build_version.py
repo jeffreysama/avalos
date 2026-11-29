@@ -300,6 +300,60 @@ class VersionCli(unittest.TestCase):
         self.assertIsNone(self.v.collect()["sync"]["match"])
         self.assertNotIn("sync", self.run_main()[1])
 
+    # ── --line: la versión REAL para la fila OS de fastfetch ────────────────────────────────────────────
+    def line(self, *argv):
+        rc, out = self.run_main("--line", *argv)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.count("\n"), 1, out)
+        return out.strip()
+
+    def test_line_puts_the_sync_commit_first_and_the_iso_build_in_parentheses(self):
+        self.ship({"avalos-a": "A\n"})
+        self.pin("avalos-update-helper", PIN_A)
+        self.pin("avalos-update", PIN_A)
+        self.assertEqual(self.line(), f"AvalOS 9b6b8c6 (ISO {BUILD})")
+
+    def test_line_for_a_system_without_a_stamp_still_shows_a_real_version(self):
+        """El caso de las instalaciones anteriores al sello: antes la fila decía «rolling» (o nada)."""
+        self.pin("avalos-update-helper", PIN_A)
+        self.pin("avalos-update", PIN_A)
+        self.assertEqual(self.line(), "AvalOS 9b6b8c6")
+
+    def test_line_with_only_the_stamp_or_with_nothing(self):
+        self.ship({"avalos-a": "A\n"})
+        self.assertEqual(self.line(), f"AvalOS {BUILD}")
+        (self.data / "build").unlink()
+        self.assertEqual(self.line(), "AvalOS")
+
+    def test_line_makes_a_pin_mismatch_visible_at_a_glance(self):
+        self.ship({"avalos-a": "A\n"})
+        self.pin("avalos-update-helper", PIN_A)
+        self.pin("avalos-update", PIN_B)
+        self.assertEqual(self.line(), f"AvalOS 9b6b8c6 ≠ c77a78d (ISO {BUILD})")
+
+    def test_line_with_a_single_pin_shows_it(self):
+        self.pin("avalos-update", PIN_B)
+        self.assertEqual(self.line(), "AvalOS c77a78d")
+
+    def test_line_ignores_a_garbled_pin(self):
+        for bad in ("UNSET", "zz" * 20, "9b6b8c6", ""):
+            self.pin("avalos-update-helper", bad)
+            self.pin("avalos-update", bad)
+            self.assertEqual(self.line(), "AvalOS", bad)
+
+    def test_line_is_cheap_and_never_fails(self):
+        """fastfetch la ejecuta cada vez: no calcula los hashes de los scripts y, pase lo que pase, imprime algo y sale 0."""
+        self.ship({"avalos-a": "A\n"})
+        with mock.patch.object(self.v, "_sha256", side_effect=AssertionError("no debe leer los scripts")):
+            self.assertEqual(self.line(), f"AvalOS {BUILD}")
+        with mock.patch.object(self.v, "_read", side_effect=RuntimeError("disco roto")):
+            self.assertEqual(self.line(), "AvalOS")
+
+    def test_line_cannot_be_combined_with_the_other_modes(self):
+        for other in ("--short", "--json"):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                self.v.main(["--line", other])
+
     def test_every_language_renders_every_case_without_leftovers(self):
         self.ship({"avalos-a": "A\n", "avalos-b": "B\n", "avalos-c": "C\n"})
         (self.bin / "avalos-b").write_text("otro\n")
@@ -476,11 +530,23 @@ class Wiring(unittest.TestCase):
         self.assertIn("install_stamp(session)", optimize)
         self.assertGreater(optimize.index("install_stamp(session)"), optimize.index("log-scripts-incomplete"))
 
-    def test_fastfetch_shows_the_build_on_the_os_line(self):
+    def test_fastfetch_shows_the_real_version_on_the_os_line(self):
+        """Antes la fila OS era `AvalOS {build-id}`: solo decía algo en sistemas con sello de ISO y, en los demás, «rolling»
+        (o nada). Ahora la fila ejecuta `avalos-version --line`: el commit de sync (la versión REAL) y el build de la ISO."""
         cfg = (ROOT / "configs/fastfetch/config.jsonc").read_text(encoding="utf-8")
-        line = next(l for l in cfg.splitlines() if '"type": "os"' in l)
-        self.assertIn('"format": "AvalOS {build-id}"', line)
-        self.assertNotIn("{id}", line)
+        rows = [l for l in cfg.splitlines() if '"type": "command"' in l]
+        self.assertEqual(len(rows), 1, "tiene que haber UNA sola fila `command`: avalos-language la busca por ese tipo")
+        self.assertIn('"text": "avalos-version --line 2>/dev/null || echo AvalOS"', rows[0])   # sin avalos-version, «AvalOS»
+        self.assertRegex(rows[0], r'"key": "(?:\\u[0-9a-f]{4}){2} OS"')
+        self.assertNotIn("{build-id}", cfg)
+        self.assertNotIn("{id}", cfg)
+
+    def test_avalos_version_reaches_installs_that_predate_it_through_the_sync(self):
+        """Solo viajaba en la ISO: un sistema instalado antes del 10-nov no lo tenía y la fila OS no podía mostrar nada."""
+        gen = (ROOT / "scripts/gen-sync-manifest.py").read_text(encoding="utf-8")
+        helper = (ROOT / "scripts/avalos-update-helper").read_text(encoding="utf-8")
+        self.assertIn('"scripts/avalos-version",', gen)
+        self.assertIn('("scripts/avalos-version", "/usr/local/bin/avalos-version", 0o755)', helper)
 
     def test_the_readme_lists_the_tool(self):
         self.assertIn("`avalos-version`", (ROOT / "README.md").read_text(encoding="utf-8"))

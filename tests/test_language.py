@@ -235,11 +235,11 @@ class FastfettLabels(unittest.TestCase):
         out = self.m.relabel_fastfetch(FASTFETCH_BASELINE, "ja")
         strip = lambda text: re.sub(r'"key"\s*:\s*"(?:[^"\\]|\\.)*"', '"key": ""', text)    # noqa: E731
         self.assertEqual(strip(out), strip(FASTFETCH_BASELINE))
-        self.assertIn('"format": "AvalOS {build-id}"', out)
+        self.assertIn('"text": "avalos-version --line 2>/dev/null || echo AvalOS"', out)
         self.assertIn("Created, Developed & Supported by", out)
 
     def test_a_module_the_user_removed_or_reordered_is_left_alone(self):
-        custom = '{ "format": "x", "type": "os", "key": "MIO" },\n{ "type": "kernel", "key": " Kernel" },\n'
+        custom = '{ "format": "x", "type": "command", "key": "MIO" },\n{ "type": "kernel", "key": " Kernel" },\n'
         out = self.m.relabel_fastfetch(custom, "es")
         self.assertIn('"key": "MIO"', out)                         # el «key» no va pegado al «type»: no se reconoce
         self.assertEqual(self.m.relabel_fastfetch("", "zh"), "")
@@ -262,6 +262,98 @@ class FastfettLabels(unittest.TestCase):
     def test_a_missing_config_is_not_an_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertFalse(self.m.relabel_fastfetch_file(Path(tmp) / "nope.jsonc", "es"))
+
+
+class RefreshFastfetch(unittest.TestCase):
+    """`avalos-language --refresh-fastfetch`: la config del usuario es una copia de la del día que instaló y el actualizador
+    nunca toca ~/.config; cuando la plantilla cambia de fondo (la fila OS con la versión), este comando la renueva."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.m = load(LANGUAGE, "avalos_language_refresh_under_test")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.template = self.dir / "template.jsonc"
+        self.template.write_text(FASTFETCH_BASELINE, encoding="utf-8")
+        self.cfg = self.dir / "home" / "fastfetch" / "config.jsonc"
+        self.cfg.parent.mkdir(parents=True)
+        self.old = '{ "type": "os", "key": " OS", "format": "AvalOS ({id})" }\n'      # la config de una instalación vieja
+        self.cfg.write_text(self.old, encoding="utf-8")
+
+    def refresh(self, lang="en"):
+        return self.m.refresh_fastfetch_file(self.cfg, lang, self.template)
+
+    def test_it_leaves_exactly_what_the_installer_would_write_today_and_keeps_a_copy_of_the_old_one(self):
+        for lang in LANGS:
+            with self.subTest(lang=lang):
+                self.cfg.write_text(self.old, encoding="utf-8")
+                for stale in self.cfg.parent.glob("config.jsonc.bak*"):
+                    stale.unlink()
+                status, backup = self.refresh(lang)
+                self.assertEqual(status, "refreshed")
+                self.assertEqual(self.cfg.read_text(encoding="utf-8"), installer_fastfetch(FASTFETCH_BASELINE, lang))
+                self.assertEqual(Path(backup).read_text(encoding="utf-8"), self.old)
+
+    def test_the_os_row_of_a_refreshed_config_shows_the_version_command(self):
+        self.refresh("ja")
+        text = self.cfg.read_text(encoding="utf-8")
+        self.assertIn("avalos-version --line", text)
+        self.assertNotIn("AvalOS ({id})", text)
+
+    def test_running_it_again_changes_nothing(self):
+        self.refresh()
+        before = self.cfg.read_text(encoding="utf-8")
+        self.assertEqual(self.refresh(), ("same", ""))
+        self.assertEqual((self.cfg.read_text(encoding="utf-8"), sorted(p.name for p in self.cfg.parent.iterdir())), (before, ["config.jsonc", "config.jsonc.bak"]))
+
+    def test_the_first_copy_is_never_overwritten(self):
+        """La primera .bak es la config original del usuario: una segunda renovación no la pisa, usa otro nombre."""
+        self.refresh()
+        self.cfg.write_text("// editada a mano\n" + self.cfg.read_text(encoding="utf-8"), encoding="utf-8")
+        status, backup = self.refresh()
+        self.assertEqual(status, "refreshed")
+        self.assertNotEqual(Path(backup).name, "config.jsonc.bak")
+        self.assertEqual((self.cfg.parent / "config.jsonc.bak").read_text(encoding="utf-8"), self.old)
+
+    def test_without_the_system_template_it_says_so_and_touches_nothing(self):
+        self.template.unlink()
+        self.assertEqual(self.refresh(), ("no-template", ""))
+        self.assertEqual(self.cfg.read_text(encoding="utf-8"), self.old)
+
+    def test_without_a_config_it_creates_one_with_normal_permissions_and_no_backup(self):
+        self.cfg.unlink()
+        self.cfg.parent.rmdir()
+        self.assertEqual(self.refresh("es"), ("refreshed", ""))
+        self.assertEqual(stat.S_IMODE(self.cfg.stat().st_mode), 0o644)
+        self.assertEqual(self.cfg.read_text(encoding="utf-8"), installer_fastfetch(FASTFETCH_BASELINE, "es"))
+
+    def test_a_symlinked_config_keeps_its_link_and_mode(self):
+        real = self.dir / "dotfiles" / "fastfetch.jsonc"
+        real.parent.mkdir()
+        real.write_text(self.old, encoding="utf-8")
+        real.chmod(0o640)
+        self.cfg.unlink()
+        self.cfg.symlink_to(real)
+        self.assertEqual(self.refresh()[0], "refreshed")
+        self.assertTrue(self.cfg.is_symlink())
+        self.assertEqual(real.read_text(encoding="utf-8"), installer_fastfetch(FASTFETCH_BASELINE, "en"))
+        self.assertEqual(stat.S_IMODE(real.stat().st_mode), 0o640)
+
+    def test_the_command_line(self):
+        lang_file = self.dir / "lang"
+        lang_file.write_text("es\n", encoding="utf-8")
+        for expected_rc, template_ok, needle in ((0, True, "Config de fastfetch renovada"), (0, True, "ya coincide"), (1, False, "No encontré la plantilla")):
+            if not template_ok:
+                self.template.unlink()
+            out, err = io.StringIO(), io.StringIO()
+            with (mock.patch.object(self.m, "LANG_FILE", lang_file), mock.patch.object(self.m, "TEMPLATE_FASTFETCH", self.template),
+                  mock.patch.object(self.m, "fastfetch_config_path", return_value=self.cfg),
+                  contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
+                self.assertEqual(self.m.main(["--refresh-fastfetch"]), expected_rc)
+            self.assertIn(needle, out.getvalue() + err.getvalue())
 
 
 class ChangeLanguage(unittest.TestCase):
@@ -377,7 +469,9 @@ class ChangeLanguage(unittest.TestCase):
     def test_every_result_has_a_message_in_the_four_languages(self):
         for lang in LANGS:
             table = self.m.STRINGS[lang]
-            for key in ("title", "done", "same", "outdated", "failed", "no-rofi", "relabeled", "relabel-same"):
+            self.assertIn("{backup}", table["refreshed"])
+            for key in ("title", "done", "same", "outdated", "failed", "no-rofi", "relabeled", "relabel-same",
+                        "refreshed", "refresh-same", "refresh-none"):
                 self.assertTrue(table[key].strip(), f"{lang}/{key}")
             self.assertIn("{name}", table["done"])
             self.assertIn("{why}", table["failed"])

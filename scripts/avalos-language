@@ -19,6 +19,10 @@ Uso:
   avalos-language --relabel   reescribe los íconos y etiquetas de fastfetch en el idioma actual (sin cambiar nada más;
                               útil tras actualizar AvalOS, porque el config.jsonc de fastfetch es del usuario y el
                               actualizador nunca toca ~/.config)
+  avalos-language --refresh-fastfetch
+                              deja tu config de fastfetch como la dejaría hoy el instalador: la plantilla del sistema
+                              (que sí se sincroniza) con las etiquetas de tu idioma; guarda una copia .bak de la tuya.
+                              Es lo que hace falta cuando la plantilla cambia de fondo (p. ej. la fila OS con la versión)
 """
 from __future__ import annotations
 
@@ -29,9 +33,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 LANG_FILE = Path("/etc/avalos-lang")
+TEMPLATE_FASTFETCH = Path("/usr/share/avalos/configs/fastfetch/config.jsonc")   # se sincroniza: siempre la actual
 HELPER = "/usr/local/bin/avalos-update-helper"
 SUPPORTED = ("en", "es", "zh", "ja")
 NAMES = {"en": "English", "es": "Español", "zh": "中文（简体）", "ja": "日本語"}
@@ -112,6 +118,9 @@ STRINGS = {
         "no-rofi": "rofi is not installed. Use: avalos-language --set en|es|zh|ja",
         "relabeled": "fastfetch labels and icons updated.",
         "relabel-same": "fastfetch labels and icons were already up to date (or there is no fastfetch config).",
+        "refreshed": "fastfetch config renewed from the system template. Copy of your previous one: {backup}",
+        "refresh-same": "fastfetch config already matches the system template.",
+        "refresh-none": "The system template for fastfetch was not found. Update AvalOS first.",
     },
     "es": {
         "title": "Idioma",
@@ -122,6 +131,9 @@ STRINGS = {
         "no-rofi": "rofi no está instalado. Usa: avalos-language --set en|es|zh|ja",
         "relabeled": "Etiquetas e íconos de fastfetch actualizados.",
         "relabel-same": "Las etiquetas e íconos de fastfetch ya estaban al día (o no hay config de fastfetch).",
+        "refreshed": "Config de fastfetch renovada desde la plantilla del sistema. Copia de la anterior: {backup}",
+        "refresh-same": "La config de fastfetch ya coincide con la plantilla del sistema.",
+        "refresh-none": "No encontré la plantilla de fastfetch del sistema. Actualiza AvalOS primero.",
     },
     "zh": {
         "title": "语言",
@@ -132,6 +144,9 @@ STRINGS = {
         "no-rofi": "未安装 rofi。请使用：avalos-language --set en|es|zh|ja",
         "relabeled": "fastfetch 的标签和图标已更新。",
         "relabel-same": "fastfetch 的标签和图标已是最新（或没有 fastfetch 配置）。",
+        "refreshed": "已根据系统模板更新 fastfetch 配置。原配置备份：{backup}",
+        "refresh-same": "fastfetch 配置已与系统模板一致。",
+        "refresh-none": "未找到系统的 fastfetch 模板。请先更新 AvalOS。",
     },
     "ja": {
         "title": "言語",
@@ -142,6 +157,9 @@ STRINGS = {
         "no-rofi": "rofi がインストールされていません。次を使用してください：avalos-language --set en|es|zh|ja",
         "relabeled": "fastfetch のラベルとアイコンを更新しました。",
         "relabel-same": "fastfetch のラベルとアイコンはすでに最新です（または fastfetch の設定がありません）。",
+        "refreshed": "システムのテンプレートから fastfetch の設定を更新しました。以前の設定のコピー：{backup}",
+        "refresh-same": "fastfetch の設定はすでにシステムのテンプレートと同じです。",
+        "refresh-none": "システムの fastfetch テンプレートが見つかりません。先に AvalOS を更新してください。",
     },
 }
 
@@ -157,11 +175,17 @@ def current_language(lang_file: Path | None = None, environ=os.environ) -> str:
     return code if code in SUPPORTED else "en"
 
 
+# La fila OS no es el módulo `os` de fastfetch sino un `command` que ejecuta `avalos-version --line` (la versión
+# real); en la config hay un único `command`, así que se busca por ese tipo. El resto se busca por su propio nombre.
+FASTFETCH_TYPE = {"os": "command"}
+
+
 def relabel_fastfetch(text: str, code: str) -> str:
     """Pone en `text` (config.jsonc) las etiquetas de `code`. Se busca cada módulo por su `"type"` y se cambia solo su
     `"key"`, así da igual en qué idioma estuviera antes. Un módulo que el usuario reordenó o quitó no se toca."""
     for module, label in FASTFETCH_KEYS[code].items():
-        pattern = re.compile(r'(\{\s*"type"\s*:\s*"' + re.escape(module) + r'"\s*,\s*"key"\s*:\s*")((?:[^"\\]|\\.)*)(")')
+        kind = FASTFETCH_TYPE.get(module, module)
+        pattern = re.compile(r'(\{\s*"type"\s*:\s*"' + re.escape(kind) + r'"\s*,\s*"key"\s*:\s*")((?:[^"\\]|\\.)*)(")')
         text = pattern.sub(lambda m: m.group(1) + label + m.group(3), text, count=1)   # lambda: sin escapes de re
     return text
 
@@ -181,11 +205,16 @@ def relabel_fastfetch_file(path: Path, code: str) -> bool:
     updated = relabel_fastfetch(original, code)
     if updated == original:
         return False
+    _write_atomic(path, updated, path.stat().st_mode & 0o777)
+    return True
+
+
+def _write_atomic(path: Path, text: str, mode: int) -> None:
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.avalos-tmp-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(updated)
-        os.chmod(tmp, path.stat().st_mode & 0o777)
+            f.write(text)
+        os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -193,7 +222,34 @@ def relabel_fastfetch_file(path: Path, code: str) -> bool:
         except OSError:
             pass
         raise
-    return True
+
+
+def refresh_fastfetch_file(path: Path, code: str, template: Path | None = None) -> tuple[str, str]:
+    """Deja el config.jsonc del usuario como lo dejaría hoy el instalador: la plantilla del sistema con las etiquetas
+    de `code`. Devuelve (estado, copia) con estado refreshed | same | no-template; `copia` es la ruta del respaldo."""
+    try:
+        base = (template or TEMPLATE_FASTFETCH).read_text(encoding="utf-8")
+    except OSError:
+        return "no-template", ""
+    new = relabel_fastfetch(base, code)
+    if path.exists():
+        path = path.resolve()                      # un enlace (dotfiles) se respeta: se escribe el archivo real
+    try:
+        old = path.read_text(encoding="utf-8")
+    except OSError:
+        old = None
+    if old == new:
+        return "same", ""
+    backup = ""
+    if old is not None:
+        bak = path.with_name(path.name + ".bak")
+        if bak.exists():                           # no se pisa la primera copia: es la config original del usuario
+            bak = path.with_name(f"{path.name}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+        shutil.copy2(path, bak)
+        backup = str(bak)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_atomic(path, new, path.stat().st_mode & 0o777 if old is not None else 0o644)
+    return "refreshed", backup
 
 
 def _why(proc) -> str:
@@ -245,11 +301,19 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--set", dest="code", choices=SUPPORTED, help="cambiar directamente, sin menú")
     group.add_argument("--current", action="store_true", help="mostrar el idioma actual")
     group.add_argument("--relabel", action="store_true", help="reescribir los íconos y etiquetas de fastfetch en el idioma actual")
+    group.add_argument("--refresh-fastfetch", action="store_true", help="renovar tu config de fastfetch desde la plantilla del sistema (con copia)")
     args = ap.parse_args(argv)
 
     current = current_language()
     if args.current:
         print(current)
+        return 0
+    if args.refresh_fastfetch:
+        status, backup = refresh_fastfetch_file(fastfetch_config_path(), current)
+        if status == "no-template":
+            print(STRINGS[current]["refresh-none"], file=sys.stderr)
+            return 1
+        print(STRINGS[current]["refreshed"].format(backup=backup or "—") if status == "refreshed" else STRINGS[current]["refresh-same"])
         return 0
     if args.relabel:
         changed = relabel_fastfetch_file(fastfetch_config_path(), current)
