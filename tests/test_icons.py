@@ -88,9 +88,12 @@ def decode(value):
 
 
 def icon_of(value):
-    """Código del ícono con el que empieza `value` (que debe ir seguido de un espacio), o None."""
+    """Código del ícono con el que empieza `value` (que debe ir seguido de un espacio), o None. También es None si el valor
+    trae MÁS de un carácter de ícono: así se coló un código viejo de Nerd Fonts v2 detrás del nuevo en translations.py
+    (cada fila de fastfetch salía con dos íconos) sin que ningún test lo viera."""
     text = decode(value)
-    if len(text) >= 2 and text[1] == " " and ord(text[0]) in NF_MD:
+    private = [c for c in text if 0xE000 <= ord(c) <= 0xF8FF or 0xF0000 <= ord(c) <= 0xFFFFD]
+    if len(private) == 1 and len(text) >= 2 and text[1] == " " and ord(text[0]) in NF_MD:
         return ord(text[0])
     return None
 
