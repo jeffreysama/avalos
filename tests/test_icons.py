@@ -87,15 +87,35 @@ def decode(value):
     return json.loads('"' + value + '"') if "\\u" in value else value
 
 
-def icon_of(value):
-    """Código del ícono con el que empieza `value` (que debe ir seguido de un espacio), o None. También es None si el valor
-    trae MÁS de un carácter de ícono: así se coló un código viejo de Nerd Fonts v2 detrás del nuevo en translations.py
-    (cada fila de fastfetch salía con dos íconos) sin que ningún test lo viera."""
-    text = decode(value)
+def icon_of_text(text):
     private = [c for c in text if 0xE000 <= ord(c) <= 0xF8FF or 0xF0000 <= ord(c) <= 0xFFFFD]
     if len(private) == 1 and len(text) >= 2 and text[1] == " " and ord(text[0]) in NF_MD:
         return ord(text[0])
     return None
+
+
+def icon_of(value):
+    """Código del ícono con el que empieza `value` (que debe ir seguido de un espacio), o None. También es None si el valor
+    trae MÁS de un carácter de ícono: así se coló un código viejo de Nerd Fonts v2 detrás del nuevo en translations.py
+    (cada fila de fastfetch salía con dos íconos) sin que ningún test lo viera."""
+    return icon_of_text(decode(value))
+
+
+# Excepción PEDIDA por Jeff (26-nov-2026, viendo su fastfetch con la fila doble): en Uptime, además del ícono nuevo
+# delante, se conserva el viejo detrás de la palabra. U+F55F no existe en Nerd Fonts v3: lo dibuja Font Awesome 6
+# (ttf-font-awesome, que AvalOS instala; allí es «cannabis») como una hoja. Es la ÚNICA fila con dos íconos.
+LEGACY_TAIL = {"uptime": 0xF55F}
+
+
+def fastfetch_icon(module, value):
+    """Como icon_of, pero para una fila de fastfetch: si el módulo tiene cola permitida, la exige y la quita antes de mirar."""
+    text = decode(value)
+    if module in LEGACY_TAIL:
+        tail = " " + chr(LEGACY_TAIL[module])
+        if not text.endswith(tail):
+            return None
+        text = text[:-len(tail)]
+    return icon_of_text(text)
 
 
 def glyphs_in(text):
@@ -214,17 +234,34 @@ class Fastfetch(unittest.TestCase):
         self.assertEqual(set(self.keys), set(self.MODULES))
         for module, key in self.keys.items():
             with self.subTest(module=module):
-                self.assertIn(icon_of(key), KNOWN, key)
+                self.assertIn(fastfetch_icon(module, key), KNOWN, key)
 
     def test_no_row_keeps_a_nerd_fonts_v2_code(self):
-        self.assertEqual([c for c in glyphs_in(self.src) if c not in NF_MD], [], "quedan íconos fuera de nf-md (códigos de v2 o BMP)")
+        outside = [c for c in glyphs_in(self.src) if c not in NF_MD]
+        self.assertEqual(outside, list(LEGACY_TAIL.values()), "solo debe quedar la hoja de Uptime fuera de nf-md (códigos de v2 o BMP)")
 
     def test_every_translation_uses_the_same_icon_as_the_shipped_config(self):
         for module in self.MODULES:
-            expected = icon_of(self.keys[module])
+            expected = fastfetch_icon(module, self.keys[module])
             for lang in LANGS:
                 with self.subTest(module=module, lang=lang):
-                    self.assertEqual(icon_of(TRANSLATIONS[lang][self.TKEY[module]]), expected)
+                    self.assertEqual(fastfetch_icon(module, TRANSLATIONS[lang][self.TKEY[module]]), expected)
+
+    def test_uptime_has_the_new_icon_before_the_word_and_the_old_leaf_after_it(self):
+        values = {"config": self.keys["uptime"], **{lang: TRANSLATIONS[lang]["ff-uptime"] for lang in LANGS}}
+        for where, value in values.items():
+            text = decode(value)
+            with self.subTest(where=where):
+                self.assertEqual((text[0], text[1], text[-2:]), (chr(0xF051F), " ", " " + chr(0xF55F)))
+                label = text[2:-2]
+                self.assertTrue(label.strip() and not any(0xE000 <= ord(c) <= 0xF8FF or ord(c) >= 0xF0000 for c in label), label)
+
+    def test_no_other_row_ends_with_an_icon(self):
+        for module, key in self.keys.items():
+            if module not in LEGACY_TAIL:
+                with self.subTest(module=module):
+                    last = decode(key)[-1]
+                    self.assertFalse(0xE000 <= ord(last) <= 0xF8FF or ord(last) >= 0xF0000, key)
 
     def test_the_credits_line_has_its_icon(self):
         credits = re.search(r'"type": "custom", "format": "([^"]*AvalOS — Created[^"]*)"', self.src).group(1)
@@ -237,9 +274,10 @@ class Convention(unittest.TestCase):
                  "configs/fastfetch/config.jsonc")
         for rel in files:
             found = glyphs_in(read(rel))
+            allowed = set(LEGACY_TAIL.values()) if rel.endswith("fastfetch/config.jsonc") else set()
             with self.subTest(file=rel):
                 self.assertTrue(found)
-                self.assertEqual([hex(c) for c in found if c not in NF_MD], [])
+                self.assertEqual([hex(c) for c in found if c not in NF_MD and c not in allowed], [])
 
     def test_the_known_names_are_all_material_design_icons(self):
         self.assertTrue(all(name.startswith("md-") for name in KNOWN.values()))

@@ -25,7 +25,7 @@
     { "type": "os",       "key": "\udb80\udf3d OS",            "format": "AvalOS {build-id}" },
     { "type": "host",     "key": "\udb80\uddc4 Host" },
     { "type": "kernel",   "key": "\udb81\ude1a Kernel" },
-    { "type": "uptime",   "key": "\udb81\udd1f Uptime" },
+    { "type": "uptime",   "key": "\udb81\udd1f Uptime \uf55f" },
 
     // BUG-1 FIX: "key" de packages y display estaban en español ("Paquetes", "Resolución").
     // El instalador en skill_instalar_usb.py reemplaza estas claves buscando

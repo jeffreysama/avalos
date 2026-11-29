@@ -254,7 +254,7 @@ export XDG_SESSION_TYPE=wayland
             '"\\udb80\\udf3d OS"': f'"{_translations.get("ff-os", "\\udb80\\udf3d OS")}"',
             '"\\udb80\\uddc4 Host"': f'"{_translations.get("ff-host", "\\udb80\\uddc4 Host")}"',
             '"\\udb81\\ude1a Kernel"': f'"{_translations.get("ff-kernel", "\\udb81\\ude1a Kernel")}"',
-            '"\\udb81\\udd1f Uptime"': f'"{_translations.get("ff-uptime", "\\udb81\\udd1f Uptime")}"',
+            '"\\udb81\\udd1f Uptime \\uf55f"': f'"{_translations.get("ff-uptime", "\\udb81\\udd1f Uptime \\uf55f")}"',
             '"\\udb80\\udfd7 Packages"': f'"{_translations.get("ff-packages", "\\udb80\\udfd7 Packages")}"',
             '"\\udb81\\udfb7 Shell"': f'"{_translations.get("ff-shell", "\\udb81\\udfb7 Shell")}"',
             '"\\udb80\\udf79 Resolution"': f'"{_translations.get("ff-display", "\\udb80\\udf79 Resolution")}"',
