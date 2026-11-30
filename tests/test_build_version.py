@@ -69,8 +69,13 @@ class StampGenerator(unittest.TestCase):
         self.out = self.tmp / "out"
 
     def git(self, *args, env=None):
-        return subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True, text=True,
-                              env=dict(os.environ, **(env or {}))).stdout.strip()
+        # Aislado de la config git de quien corre los tests. Con `commit.gpgsign=true` global (commits firmados) y la caché de
+        # GPG fría, `git commit` esperaba a pinentry o fallaba con 128 y reventaba el setUp de estos tests (los corría bien
+        # solo justo después de un `git am -S`, que dejaba la clave en caché); sin identidad global tampoco commitea.
+        isolated = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        return subprocess.run(["git", "-C", str(self.repo), "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],
+                              check=True, capture_output=True, text=True,
+                              env=dict(os.environ, **isolated, **(env or {}))).stdout.strip()
 
     def commit(self, files, date):
         for rel, text in files.items():
