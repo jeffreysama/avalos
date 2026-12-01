@@ -27,7 +27,7 @@ LIVE_LUA = ROOT / "configs" / "hyprland" / "hyprland.lua"
 TEMPLATE_LUA = ROOT / "configs" / "hyprland" / "hyprland_conf_lua.template"
 LUA = shutil.which("lua5.4") or shutil.which("lua")
 BASH = shutil.which("bash")
-SYSTEM_TOOLS = ("awk", "cat", "python3", "sleep", "stat", "tr")
+SYSTEM_TOOLS = ("awk", "cat", "grep", "python3", "sleep", "stat", "tr")
 
 INI = "[Settings]\ngtk-theme-name = Adwaita-dark\ngtk-cursor-theme-name = {theme}\ngtk-cursor-theme-size = {size}\n"
 
@@ -219,6 +219,18 @@ class FixHyprland(Sandbox):
         self.assertEqual((self.dir / "hyprland.lua.bak-cursor").read_text(encoding="utf-8"), STOCK_HYPRLAND)
         self.assertIn("hyprland.bak-cursor".replace("hyprland.", "hyprland.lua."), out)
 
+    def test_every_value_the_templates_have_ever_hardcoded_counts_as_the_original(self):
+        """Un hyprland.lua de una instalación de junio a septiembre de 2026 trae «capitaine-cursors-dark» (el de después, «capitaine-cursors»).
+        Sin reconocer el primero se le tomaba por un cursor fijado a mano y no se arreglaba: justo el caso de la instalación de Jeff."""
+        for stock_theme in ("capitaine-cursors-dark", "capitaine-cursors"):
+            with self.subTest(theme=stock_theme):
+                for stale in self.dir.glob("hyprland.lua.bak-cursor*"):
+                    stale.unlink()
+                self.lua.write_text(STOCK_HYPRLAND.replace('"capitaine-cursors")', f'"{stock_theme}")'), encoding="utf-8")
+                rc, _, err = self.fix()
+                self.assertEqual(rc, 0, err)
+                self.assertIn(CURSOR_BLOCK, self.lua.read_text(encoding="utf-8"))
+
     def test_running_it_twice_does_not_touch_the_file_or_make_another_backup(self):
         self.assertEqual(self.fix()[0], 0)
         once = self.lua.read_text(encoding="utf-8")
@@ -284,10 +296,17 @@ class FixHyprland(Sandbox):
         self.assertEqual(sorted(p.name for p in real.parent.iterdir()), ["hyprland.lua", "hyprland.lua.bak-cursor"])
 
     def test_if_lua_rejects_the_result_the_file_is_not_touched(self):
-        self.stub("luac5.4", "#!/bin/sh\nexit 1\n")
+        # luac que acepta el archivo original pero no el resultado (lleva el bloque nuevo)
+        self.stub("luac5.4", '#!/bin/sh\ngrep -q "avalos:cursor-begin" "$2" && exit 1\nexit 0\n')
         rc, out, _ = self.fix()
         self.assertEqual((rc, self.lua.read_text(encoding="utf-8"), self.backups()), (2, STOCK_HYPRLAND, []))
         self.assertEqual(sorted(p.name for p in self.dir.iterdir() if "avalos-tmp" in p.name), [], "sin temporales sobrantes")
+
+    def test_if_luac_cannot_even_read_the_original_it_is_not_used_as_a_judge(self):
+        """Un luac de otra versión de Lua que la de Hyprland rechaza archivos que Hyprland acepta: no debe bloquear la reparación."""
+        self.stub("luac5.4", "#!/bin/sh\nexit 1\n")
+        self.assertEqual(self.fix()[0], 0)
+        self.assertIn(CURSOR_BLOCK, self.lua.read_text(encoding="utf-8"))
 
     def test_when_lua_accepts_it_the_file_is_migrated_and_luac_was_really_asked(self):
         self.stub("luac5.4", f'#!/bin/sh\necho "$@" >> "{self.dir / "luac.log"}"\nexit 0\n')
@@ -337,8 +356,8 @@ class PersistFromTheLauncher(Sandbox):
         self.lang = self.dir / "lang"
         self.lang.write_text("en\n", encoding="utf-8")
 
-    def run_launcher(self, theme, size=24, rewrite=True):
-        self.ini.write_text(INI.format(theme="capitaine-cursors", size=24), encoding="utf-8")
+    def run_launcher(self, theme, size=24, rewrite=True, initial="capitaine-cursors"):
+        self.ini.write_text(INI.format(theme=initial, size=24), encoding="utf-8")
         body = (f'sleep 0.5\nprintf "[Settings]\\ngtk-cursor-theme-name={theme}\\ngtk-cursor-theme-size={size}\\n" > "{self.ini}"\n' if rewrite else "")
         self.stub("nwg-look", f"#!/bin/sh\n{body}sleep 1.2\n")
         env = self.env(AVALOS_HYPR_LUA=str(self.lua), AVALOS_HYPR_TEMPLATE=str(TEMPLATE_LUA), AVALOS_LANG_FILE=str(self.lang))
@@ -377,6 +396,34 @@ class PersistFromTheLauncher(Sandbox):
         notes = self.notifications()
         self.assertEqual(len(notes), 1)
         self.assertIn("Bibata-Modern-Classic", notes[0])
+
+    def test_the_old_default_of_an_install_from_before_october_is_repaired_when_the_saved_cursor_differs(self):
+        """El caso real de Jeff: hyprland.lua con «capitaine-cursors-dark» (el estándar de la época), nwg-look guardó
+        «capitaine-cursors-light» y gsettings se quedó en «-dark»: la elección se perdía en cada inicio de sesión."""
+        self.lua.write_text(STOCK_HYPRLAND.replace('"capitaine-cursors")', '"capitaine-cursors-dark")'), encoding="utf-8")
+        proc = self.run_launcher("capitaine-cursors-light", rewrite=False, initial="capitaine-cursors-light")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        migrated = self.lua.read_text(encoding="utf-8")
+        self.assertIn(CURSOR_BLOCK, migrated)
+        self.assertNotIn("capitaine-cursors-dark", migrated)
+        notes = self.notifications()
+        self.assertEqual(len(notes), 1, notes)
+        self.assertIn("hyprland.lua.bak-cursor", notes[0])
+
+    def test_a_file_that_already_produces_the_saved_cursor_is_left_alone_even_if_it_is_stock_or_custom(self):
+        cases = (("original de septiembre", STOCK_HYPRLAND.replace('"capitaine-cursors")', '"capitaine-cursors-dark")'), "capitaine-cursors-dark"),
+                 ("fijado a mano", STOCK_HYPRLAND.replace('"capitaine-cursors")', '"Bibata-Modern-Classic")'), "Bibata-Modern-Classic"))
+        for label, text, saved in cases:
+            with self.subTest(case=label):
+                self.lua.write_text(text, encoding="utf-8")
+                if self.notes.exists():
+                    self.notes.unlink()
+                self.run_launcher(saved, rewrite=False, initial=saved)
+                self.assertEqual((self.lua.read_text(encoding="utf-8"), self.notifications()), (text, []))
+
+    def test_the_current_original_is_repaired_too_when_the_saved_cursor_differs_from_it(self):
+        self.run_launcher("capitaine-cursors-dark", rewrite=False, initial="capitaine-cursors-dark")
+        self.assertIn(CURSOR_BLOCK, self.lua.read_text(encoding="utf-8"))
 
     def test_an_already_migrated_file_causes_no_notification(self):
         self.run_launcher("capitaine-cursors-white")

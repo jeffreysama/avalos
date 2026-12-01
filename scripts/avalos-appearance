@@ -24,7 +24,10 @@
 # sigue con el tema fijo y lo volvería a poner en cada inicio de sesión. Por eso, cuando lo guardado difiere de ese
 # tema fijo, este script cambia SOLO esas dos líneas por el bloque «cursor» de la plantilla del sistema
 # (/usr/share/avalos/configs/hyprland/hyprland_conf_lua.template), dejando antes una copia .bak-cursor. Si el archivo no
-# es el original (otro tema o tamaño fijado a mano, o líneas que no reconoce) no lo toca y lo avisa.
+# es el original no lo toca y lo avisa. «Original» es cualquiera de los valores que las plantillas de AvalOS han fijado
+# a lo largo de su historia: «capitaine-cursors-dark» hasta el 22-sep-2026 y «capitaine-cursors» desde el 30-sep, ambos a
+# 24 (un hyprland.lua de una instalación de junio a septiembre trae el primero, y sin reconocerlo se le tomaba por un cursor
+# fijado a mano). Cualquier otro tema o tamaño, o líneas que no reconoce, se respeta.
 #
 # AVALOS_GTK_SETTINGS, AVALOS_APPEARANCE_POLL, AVALOS_HYPR_LUA, AVALOS_HYPR_TEMPLATE y AVALOS_LANG_FILE solo
 # existen para poder probar el script.
@@ -133,13 +136,18 @@ _apply_cursor() {
 }
 
 # ── Persistencia: que hyprland.lua deje de pisar lo guardado ──────────────────────────────
-# Salida de una sola línea «estado|detalle»: already | migrated|<copia> | custom|<tema tamaño> | unrecognized|<por qué> | error|<por qué>
+# Salida de una sola línea «estado|detalle»: already | consistent | migrated|<copia> | custom|<tema tamaño> | unrecognized|<por qué> | error|<por qué>
+# Argumentos: modo (force = el usuario lo pidió; auto = lo llama el lanzador), y tema y tamaño guardados («-» si no se
+# sabe). En auto, si el archivo ya produce el cursor guardado no hay nada que arreglar: estado «consistent».
 _fix_hyprland_py() {
-    python3 - "$_HYPR_LUA" "$_HYPR_TEMPLATE" <<'PY'
+    python3 - "$_HYPR_LUA" "$_HYPR_TEMPLATE" "$1" "$2" "$3" <<'PY'
 import os, re, shutil, subprocess, sys, tempfile, time
 
-path, template = sys.argv[1], sys.argv[2]
+path, template, mode, saved_theme, saved_size = sys.argv[1:6]
 BEGIN, END = "-- avalos:cursor-begin", "-- avalos:cursor-end"
+# Lo que las plantillas de AvalOS han fijado con hl.env a lo largo de su historia (git log de hyprland_conf_lua.template).
+STOCK = {("24", "capitaine-cursors-dark"),     # 10-jun-2026 a 22-sep-2026
+         ("24", "capitaine-cursors")}          # 30-sep-2026 a 9-nov-2026
 
 
 def done(status, detail=""):
@@ -173,7 +181,9 @@ themes = list(re.finditer(LINE % "XCURSOR_THEME", text, re.M))
 if len(sizes) != 1 or len(themes) != 1:
     done("unrecognized", "no encontré una sola línea hl.env de XCURSOR_SIZE y otra de XCURSOR_THEME")
 size, theme = sizes[0].group(1), themes[0].group(1)
-if (size, theme) != ("24", "capitaine-cursors"):
+if mode == "auto" and saved_theme != "-" and theme == saved_theme and size.isdigit() and saved_size.isdigit() and int(size) == int(saved_size):
+    done("consistent")                         # el archivo ya produce lo guardado: nada se pierde, no se toca ni se avisa
+if (size, theme) not in STOCK:
     done("custom", f"{theme} {size}")          # el usuario fijó otro valor a propósito: no se le quita
 
 first, second = sorted((sizes[0], themes[0]), key=lambda m: m.start())
@@ -187,8 +197,13 @@ try:
         f.write(updated)
     os.chmod(tmp, os.stat(real).st_mode & 0o7777)
     luac = shutil.which("luac5.4") or shutil.which("luac")
-    if luac and subprocess.run([luac, "-p", tmp], capture_output=True).returncode != 0:
-        done("error", "Lua no aceptó el resultado; tu archivo no se tocó")
+    if luac:
+        def compiles(file):
+            return subprocess.run([luac, "-p", file], capture_output=True).returncode == 0
+        # Solo se rechaza si el archivo original compilaba y el resultado no: si el original ya no pasa por luac (otra
+        # versión de Lua que la de Hyprland), luac no sirve de juez y no se bloquea la reparación por eso.
+        if compiles(real) and not compiles(tmp):
+            done("error", "Lua no aceptó el resultado; tu archivo no se tocó")
     bak = real + ".bak-cursor"
     if os.path.exists(bak):
         bak = f"{real}.bak-cursor-{time.strftime('%Y%m%d-%H%M%S')}"
@@ -205,14 +220,14 @@ PY
 }
 
 _fix_msg=""
-_fix_hyprland() {
-    local out status detail
-    out="$(_fix_hyprland_py 2>&1)" || out="error|python3"
+_fix_hyprland() {   # _fix_hyprland [force|auto]
+    local mode="${1:-force}" out status detail
+    out="$(_fix_hyprland_py "$mode" "${_theme:--}" "${_size:--}" 2>&1)" || out="error|python3"
     status="${out%%|*}"
     detail="${out#*|}"
     # shellcheck disable=SC2059   # las plantillas T_* son nuestras, con un solo %s
     case "$status" in
-        already)  _fix_msg=""; return 0 ;;
+        already|consistent) _fix_msg=""; return 0 ;;
         migrated) printf -v _fix_msg "$T_MIGRATED" "$detail"; return 0 ;;
         custom)   printf -v _fix_msg "$T_CUSTOM" "$detail"; return 1 ;;
         *)        printf -v _fix_msg "$T_FAILED" "$detail"; return 2 ;;
@@ -224,15 +239,15 @@ _tell() {
     notify-send -i preferences-desktop-theme -t 12000 "AvalOS" "$1" 2>/dev/null || true
 }
 
-# Solo hace falta cuando lo guardado difiere del cursor que el hyprland.lua original trae fijo: si coincide, ese
-# archivo ya produce lo mismo y no hay nada que tocar. Una vez por ejecución.
+# Solo hace falta cuando lo guardado difiere del cursor que ESE hyprland.lua trae fijo: si coincide, el archivo ya produce
+# lo mismo y no hay nada que tocar (lo decide el script de Python, que es quien ve el archivo; antes se comparaba con un
+# valor fijo y un hyprland.lua de septiembre, con «-dark», quedaba mal clasificado). Una vez por ejecución.
 _persisted=0
 _persist_cursor() {
     (( _persisted )) && return 0
     _saved_cursor || return 0
-    [[ "$_theme $_size" == "capitaine-cursors 24" ]] && return 0
     _persisted=1
-    _fix_hyprland
+    _fix_hyprland auto
     [[ -n "$_fix_msg" ]] && _tell "$_fix_msg"
     return 0
 }
@@ -243,7 +258,7 @@ case "${1:-}" in
         exit 0
         ;;
     --fix-hyprland)
-        _fix_hyprland
+        _fix_hyprland force
         _rc=$?
         echo "${_fix_msg:-$T_ALREADY}"
         exit "$_rc"
