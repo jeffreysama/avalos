@@ -563,7 +563,10 @@ def _actualizar_bootloader(kernel_name: str | None = None) -> None:
 
 def cmd_apply_system(args: argparse.Namespace) -> None:
     _require_root_via_pkexec()
-    cmd = ["pacman", "-Syu", "--noconfirm"]
+    # --overwrite con UNA ruta exacta: instalaciones viejas tienen /etc/lsb-release sin paquete dueño, y si un
+    # paquete nuevo depende de lsb-release el -Syu entero abortaría («exists in filesystem»). El hook
+    # avalos-lsb-release.hook devuelve después la identidad AvalOS. Mismo criterio que avalos-store-helper.
+    cmd = ["pacman", "-Syu", "--noconfirm", "--overwrite", "etc/lsb-release"]
     if args.hold_kernel:
         actual = _instalado_kernel_actual()
         if actual:
@@ -910,6 +913,11 @@ def cmd_sync_system_files(args: argparse.Namespace) -> None:
         ("configs/gtk/settings.ini", "/usr/share/avalos/configs/gtk/settings.ini", 0o644),
         ("configs/sddm/Main.qml", "/usr/share/avalos/configs/sddm/Main.qml", 0o644),
         ("configs/sddm/metadata.desktop", "/usr/share/avalos/configs/sddm/metadata.desktop", 0o644),
+        # Hook de pacman que devuelve la identidad AvalOS a /etc/lsb-release cuando el paquete lsb-release se
+        # instala o actualiza. Va directo a donde pacman lo lee (como el logo de fastfetch): sin esta línea las
+        # instalaciones anteriores a este cambio (donde /etc/lsb-release no tenía paquete) instalaban Steam y se
+        # quedaban con el archivo de Arch.
+        ("configs/pacman/avalos-lsb-release.hook", "/etc/pacman.d/hooks/avalos-lsb-release.hook", 0o644),
     ]
 
     # Fail closed: sin manifiesto verificable, no se escribe NADA (ver

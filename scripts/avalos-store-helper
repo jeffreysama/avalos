@@ -12,8 +12,14 @@ proceso del mismo usuario podía correr, SIN contraseña y como root:
 Ahora la policy solo autoriza ESTE script, y este script solo acepta un ID de app del catálogo (leído de un
 archivo de root, no de la línea de comandos), y corre pacman con una línea de comandos FIJA:
 
-    avalos-store-helper install   <app-id>     →  pacman -S --noconfirm --needed -- <paquete>
+    avalos-store-helper install   <app-id>     →  pacman -S --noconfirm --needed --overwrite etc/lsb-release -- <paquete>
     avalos-store-helper uninstall <app-id>     →  pacman -R --noconfirm          -- <paquete>
+
+La ÚNICA excepción a «sin --overwrite» es la ruta fija `etc/lsb-release` (constante, no viene de nadie): el
+instalador de AvalOS escribía ese archivo SIN el paquete lsb-release, y entonces todo lo que depende de él (Steam)
+abortaba con «lsb-release: /etc/lsb-release exists in filesystem». Con el overwrite acotado a ese archivo el
+paquete lo adopta, y el hook avalos-lsb-release.hook vuelve a poner la identidad AvalOS. No abre nada más: un
+glob como '*' sí pisaría archivos del sistema, una ruta exacta a un archivo de identidad no.
 
 Lo que NO hace, a propósito: no acepta nombres de paquete ni opciones de pacman; no instala nada que el
 catálogo no declare como `pacman`; no instala AUR ni Flatpak (la Store los lanza como el usuario: yay en una
@@ -51,6 +57,8 @@ CATALOG_CANDIDATES = [
     Path("/usr/local/share/avalos-store/avalos-store-catalog.json"),
 ]
 PACMAN = "/usr/bin/pacman"          # ruta absoluta: nada de buscar «pacman» en un PATH
+# Único --overwrite permitido: UNA ruta exacta (relativa a la raíz, sin «/» inicial: así lo pide pacman). Ver docstring.
+LSB_OVERWRITE = ("--overwrite", "etc/lsb-release")
 TRUSTED_UIDS = (0,)                 # dueños aceptables del catálogo (solo los tests lo cambian)
 IDLE_TIMEOUT = 180                  # segundos sin una sola línea de salida → se mata (pacman colgado)
 KILL_GRACE = 10.0                   # SIGTERM → espera → SIGKILL (pacman atrapa SIGTERM y revierte)
@@ -220,7 +228,7 @@ def cmd_install(args: argparse.Namespace) -> None:
     _require_root_via_pkexec()
     pkg = _paquete(_app(args.app_id), ("pacman",), "instalar")
     print(f"avalos-store-helper: instalando '{args.app_id}' (paquete {pkg})", flush=True)
-    sys.exit(_stream([PACMAN, "-S", "--noconfirm", "--needed", "--", pkg]))
+    sys.exit(_stream([PACMAN, "-S", "--noconfirm", "--needed", *LSB_OVERWRITE, "--", pkg]))
 
 
 def cmd_uninstall(args: argparse.Namespace) -> None:

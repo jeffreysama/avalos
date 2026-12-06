@@ -22,9 +22,38 @@ from __future__ import annotations
 import re
 
 from avalos_installer.core.buildstamp import build_id
-from avalos_installer.core.config import MOUNT_ROOT, VCONSOLE_TO_XKB, AVALOS_REPO
+from avalos_installer.core.config import MOUNT_ROOT, VCONSOLE_TO_XKB, AVALOS_REPO, read_config
 from avalos_installer.core.context import InstallContext
 from avalos_installer.core.session import InstallSession
+
+# Identidad AvalOS en /etc/lsb-release. Es EXACTAMENTE lo que deja el hook avalos-lsb-release.hook al
+# aplicarlo sobre el archivo de Arch (tests/test_lsb_release.py lo comprueba): si cambias uno, cambia el otro.
+LSB_RELEASE_CONTENT = """\
+LSB_VERSION=1.4
+DISTRIB_ID=AvalOS
+DISTRIB_RELEASE=rolling
+DISTRIB_CODENAME=avalos
+DISTRIB_DESCRIPTION="AvalOS"
+"""
+# Hook de pacman (data en configs/, igual que el resto: sale de /usr/share/avalos/configs en la ISO).
+LSB_HOOK_CONFIG = "pacman/avalos-lsb-release.hook"
+LSB_HOOK_TARGET = "etc/pacman.d/hooks/avalos-lsb-release.hook"
+
+
+def write_lsb_identity(session: InstallSession) -> None:
+    """/etc/lsb-release con la identidad AvalOS + el hook que la conserva.
+
+    /etc/lsb-release lo posee el paquete lsb-release (está en BASE_PKGS): aquí solo se le pone la identidad
+    AvalOS. El hook la vuelve a poner cuando el paquete se actualice, porque el paquete trae el archivo de
+    Arch y lo pisaría. Sin paquete dueño, instalar Steam fallaba (conflicting files). Sin el hook en el live
+    no hay fallback embebido (principio del proyecto): se avisa y el archivo queda con la identidad igual.
+    """
+    session.write_file("etc/lsb-release", LSB_RELEASE_CONTENT)
+    hook = read_config(LSB_HOOK_CONFIG)
+    if hook:
+        session.write_file(LSB_HOOK_TARGET, hook)
+    else:
+        session.log(session.t("log-lsb-hook-missing"), "warn")
 
 
 def write_os_release(session: InstallSession) -> None:
@@ -159,21 +188,15 @@ def configure_locale(session: InstallSession, ctx: InstallContext, kernel_pkg: s
     # asi que el menu quedaba diciendo "Arch Linux" para siempre por
     # mas que el archivo en si ya dijera AvalOS.
     write_os_release(session)
-    session.write_file("etc/lsb-release", """\
-LSB_VERSION=1.4
-DISTRIB_ID=AvalOS
-DISTRIB_RELEASE=rolling
-DISTRIB_CODENAME=avalos
-DISTRIB_DESCRIPTION="AvalOS"
-""")
+    write_lsb_identity(session)
 
     # BUG-FIX (GRUB siempre decia "Arch Linux"): GRUB_DISTRIBUTOR en
     # /etc/default/grub -- NO /etc/os-release -- es lo que el
     # 10_linux de grub-mkconfig usa para armar el titulo de cada
     # entrada del menu (literalmente "${GRUB_DISTRIBUTOR} Linux").
     # De fabrica el paquete grub de Arch trae esa linea fija en
-    # "Arch" (o resuelta via `lsb_release`, binario que ni siquiera
-    # esta instalado aca, cayendo al fallback "Arch Linux"). Escribir
+    # "Arch" (o resuelta via `lsb_release`; antes ese binario ni estaba
+    # instalado aca y caia al fallback "Arch Linux"). Escribir
     # os-release antes de grub-mkconfig (arriba) NUNCA iba a arreglar
     # esto porque 10_linux ni lo lee para este proposito -- son dos
     # mecanismos totalmente separados. Se pisa aca, antes de CUALQUIER

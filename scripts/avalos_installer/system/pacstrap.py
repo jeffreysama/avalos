@@ -56,6 +56,12 @@ BASE_PKGS = [
     "zip", "unzip", "p7zip", "zram-generator",
     "reflector", "pacman-contrib", "xdg-utils", "udiskie",
     "fastfetch", "bat", "github-cli",
+    # lsb-release: el paquete real, para que /etc/lsb-release TENGA DUEÑO. El instalador escribe ahí la
+    # identidad AvalOS (system/locale.py); si el archivo existiera sin paquete, todo lo que dependa de
+    # lsb-release (Steam, por ejemplo) fallaría con «/etc/lsb-release exists in filesystem» y pacman
+    # abortaría la transacción entera. El hook avalos-lsb-release.hook devuelve la identidad AvalOS cada
+    # vez que el paquete se instala o se actualiza.
+    "lsb-release",
     "btrfs-progs",
 ]
 

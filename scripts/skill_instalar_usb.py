@@ -19,7 +19,7 @@ import linecache
 import os
 import sys
 
-BUNDLE_SOURCE_SHA256 = "d5da47775c25716688bda8d814120920c073ecb59854667582e68e1c7eefc58f"
+BUNDLE_SOURCE_SHA256 = "34bdfc19698ef476b6e8bc71bcd5a3d07c9247bd6057706b87616b6c29f6b54b"
 
 # nombre del módulo -> (¿es paquete?, ruta de origen, código fuente). Las rutas son las del repo, para que los
 # errores y los tracebacks apunten a scripts/avalos_installer/… y no a este archivo.
@@ -4496,7 +4496,7 @@ def generate_fstab(session: InstallSession, ctx: InstallContext) -> bool:
     session.step("fstab", "done")
     return True
 '''),
-    # ── avalos_installer/system/locale.py (286 líneas)
+    # ── avalos_installer/system/locale.py (309 líneas)
     'avalos_installer.system.locale': (False, 'avalos_installer/system/locale.py', r'''"""
 system/locale.py — configuración regional (timezone, locale, keymap),
 identidad del sistema (hostname, os-release, GRUB_DISTRIBUTOR), password
@@ -4521,9 +4521,38 @@ from __future__ import annotations
 import re
 
 from avalos_installer.core.buildstamp import build_id
-from avalos_installer.core.config import MOUNT_ROOT, VCONSOLE_TO_XKB, AVALOS_REPO
+from avalos_installer.core.config import MOUNT_ROOT, VCONSOLE_TO_XKB, AVALOS_REPO, read_config
 from avalos_installer.core.context import InstallContext
 from avalos_installer.core.session import InstallSession
+
+# Identidad AvalOS en /etc/lsb-release. Es EXACTAMENTE lo que deja el hook avalos-lsb-release.hook al
+# aplicarlo sobre el archivo de Arch (tests/test_lsb_release.py lo comprueba): si cambias uno, cambia el otro.
+LSB_RELEASE_CONTENT = """\
+LSB_VERSION=1.4
+DISTRIB_ID=AvalOS
+DISTRIB_RELEASE=rolling
+DISTRIB_CODENAME=avalos
+DISTRIB_DESCRIPTION="AvalOS"
+"""
+# Hook de pacman (data en configs/, igual que el resto: sale de /usr/share/avalos/configs en la ISO).
+LSB_HOOK_CONFIG = "pacman/avalos-lsb-release.hook"
+LSB_HOOK_TARGET = "etc/pacman.d/hooks/avalos-lsb-release.hook"
+
+
+def write_lsb_identity(session: InstallSession) -> None:
+    """/etc/lsb-release con la identidad AvalOS + el hook que la conserva.
+
+    /etc/lsb-release lo posee el paquete lsb-release (está en BASE_PKGS): aquí solo se le pone la identidad
+    AvalOS. El hook la vuelve a poner cuando el paquete se actualice, porque el paquete trae el archivo de
+    Arch y lo pisaría. Sin paquete dueño, instalar Steam fallaba (conflicting files). Sin el hook en el live
+    no hay fallback embebido (principio del proyecto): se avisa y el archivo queda con la identidad igual.
+    """
+    session.write_file("etc/lsb-release", LSB_RELEASE_CONTENT)
+    hook = read_config(LSB_HOOK_CONFIG)
+    if hook:
+        session.write_file(LSB_HOOK_TARGET, hook)
+    else:
+        session.log(session.t("log-lsb-hook-missing"), "warn")
 
 
 def write_os_release(session: InstallSession) -> None:
@@ -4658,21 +4687,15 @@ def configure_locale(session: InstallSession, ctx: InstallContext, kernel_pkg: s
     # asi que el menu quedaba diciendo "Arch Linux" para siempre por
     # mas que el archivo en si ya dijera AvalOS.
     write_os_release(session)
-    session.write_file("etc/lsb-release", """\
-LSB_VERSION=1.4
-DISTRIB_ID=AvalOS
-DISTRIB_RELEASE=rolling
-DISTRIB_CODENAME=avalos
-DISTRIB_DESCRIPTION="AvalOS"
-""")
+    write_lsb_identity(session)
 
     # BUG-FIX (GRUB siempre decia "Arch Linux"): GRUB_DISTRIBUTOR en
     # /etc/default/grub -- NO /etc/os-release -- es lo que el
     # 10_linux de grub-mkconfig usa para armar el titulo de cada
     # entrada del menu (literalmente "${GRUB_DISTRIBUTOR} Linux").
     # De fabrica el paquete grub de Arch trae esa linea fija en
-    # "Arch" (o resuelta via `lsb_release`, binario que ni siquiera
-    # esta instalado aca, cayendo al fallback "Arch Linux"). Escribir
+    # "Arch" (o resuelta via `lsb_release`; antes ese binario ni estaba
+    # instalado aca y caia al fallback "Arch Linux"). Escribir
     # os-release antes de grub-mkconfig (arriba) NUNCA iba a arreglar
     # esto porque 10_linux ni lo lee para este proposito -- son dos
     # mecanismos totalmente separados. Se pisa aca, antes de CUALQUIER
@@ -5367,7 +5390,7 @@ def enable_dns_over_tls(session: InstallSession) -> None:
     session.run_chroot(["systemctl", "enable", "systemd-resolved"])
     session.log("  DNS-over-TLS: systemd-resolved (Cloudflare + Google + Quad9)", "ok")
 '''),
-    # ── avalos_installer/system/pacstrap.py (607 líneas)
+    # ── avalos_installer/system/pacstrap.py (613 líneas)
     'avalos_installer.system.pacstrap': (False, 'avalos_installer/system/pacstrap.py', r'''"""
 system/pacstrap.py — arma la lista de paquetes, resuelve qué variante de
 kernel instalar, corre un preflight de disponibilidad (con recorte
@@ -5426,6 +5449,12 @@ BASE_PKGS = [
     "zip", "unzip", "p7zip", "zram-generator",
     "reflector", "pacman-contrib", "xdg-utils", "udiskie",
     "fastfetch", "bat", "github-cli",
+    # lsb-release: el paquete real, para que /etc/lsb-release TENGA DUEÑO. El instalador escribe ahí la
+    # identidad AvalOS (system/locale.py); si el archivo existiera sin paquete, todo lo que dependa de
+    # lsb-release (Steam, por ejemplo) fallaría con «/etc/lsb-release exists in filesystem» y pacman
+    # abortaría la transacción entera. El hook avalos-lsb-release.hook devuelve la identidad AvalOS cada
+    # vez que el paquete se instala o se actualiza.
+    "lsb-release",
     "btrfs-progs",
 ]
 

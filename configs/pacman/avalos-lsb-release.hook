@@ -1,0 +1,16 @@
+# AvalOS: vuelve a poner la identidad AvalOS en /etc/lsb-release cada vez que el paquete
+# `lsb-release` se instala o se actualiza (el paquete trae el archivo de Arch y lo pisaría).
+# Mismo patrón que EndeavourOS (eos-hooks). Se instala en /etc/pacman.d/hooks/ (lo deja el
+# instalador y lo lleva `sync-system-files`). Es idempotente: se puede correr N veces.
+# Contenido resultante: LSB_VERSION, DISTRIB_ID=AvalOS, DISTRIB_RELEASE, DISTRIB_CODENAME=avalos,
+# DISTRIB_DESCRIPTION="AvalOS" — idéntico a lo que escribe el instalador (test_lsb_release.py lo vigila).
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = lsb-release
+
+[Action]
+Description = Applying the AvalOS identity to /etc/lsb-release...
+When = PostTransaction
+Exec = /usr/bin/sed -i -e 's/^DISTRIB_ID=.*/DISTRIB_ID=AvalOS/' -e 's/^DISTRIB_DESCRIPTION=.*/DISTRIB_DESCRIPTION="AvalOS"/' -e '/^DISTRIB_CODENAME=/d' -e '/^DISTRIB_RELEASE=/a DISTRIB_CODENAME=avalos' /etc/lsb-release

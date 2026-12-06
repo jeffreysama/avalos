@@ -220,7 +220,7 @@ pacstrap -c --needed /mnt \
   python python-pip man-db man-pages less openssh \
   zip unzip p7zip zram-generator \
   reflector pacman-contrib xdg-utils udiskie \
-  fastfetch bat github-cli \
+  fastfetch bat github-cli lsb-release \
   btrfs-progs snapper snap-pac grub-btrfs inotify-tools
 ```
 
@@ -375,7 +375,31 @@ DISTRIB_DESCRIPTION="AvalOS"
 EOF
 ```
 
-> **The GRUB menu title is a separate setting from `os-release`.** If you're using GRUB (step 17), its `10_linux` menu-generation script actually reads `GRUB_DISTRIBUTOR` from `/etc/default/grub`, not `os-release` — the two are unrelated mechanisms. Without this, GRUB's default (`Arch` — or a fallback to `Arch Linux` if `lsb_release` isn't installed, which it isn't here) shows up in the boot menu no matter what `os-release` says:
+`/etc/lsb-release` has to belong to a package — that is why `lsb-release` is in the `pacstrap` list above. A copy written by hand with no package behind it makes pacman abort any later install that depends on `lsb-release` (Steam, for one) with `lsb-release: /etc/lsb-release exists in filesystem`, and nothing gets installed. And because that package ships Arch's own copy of the file, add this pacman hook so the AvalOS identity comes back whenever the package is installed or updated (it is the same pattern EndeavourOS uses; the installer deploys this exact file from `configs/pacman/`):
+
+```bash
+mkdir -p /etc/pacman.d/hooks
+cat > /etc/pacman.d/hooks/avalos-lsb-release.hook << 'EOF'
+# AvalOS: vuelve a poner la identidad AvalOS en /etc/lsb-release cada vez que el paquete
+# `lsb-release` se instala o se actualiza (el paquete trae el archivo de Arch y lo pisaría).
+# Mismo patrón que EndeavourOS (eos-hooks). Se instala en /etc/pacman.d/hooks/ (lo deja el
+# instalador y lo lleva `sync-system-files`). Es idempotente: se puede correr N veces.
+# Contenido resultante: LSB_VERSION, DISTRIB_ID=AvalOS, DISTRIB_RELEASE, DISTRIB_CODENAME=avalos,
+# DISTRIB_DESCRIPTION="AvalOS" — idéntico a lo que escribe el instalador (test_lsb_release.py lo vigila).
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = lsb-release
+
+[Action]
+Description = Applying the AvalOS identity to /etc/lsb-release...
+When = PostTransaction
+Exec = /usr/bin/sed -i -e 's/^DISTRIB_ID=.*/DISTRIB_ID=AvalOS/' -e 's/^DISTRIB_DESCRIPTION=.*/DISTRIB_DESCRIPTION="AvalOS"/' -e '/^DISTRIB_CODENAME=/d' -e '/^DISTRIB_RELEASE=/a DISTRIB_CODENAME=avalos' /etc/lsb-release
+EOF
+```
+
+> **The GRUB menu title is a separate setting from `os-release`.** If you're using GRUB (step 17), its `10_linux` menu-generation script actually reads `GRUB_DISTRIBUTOR` from `/etc/default/grub`, not `os-release` — the two are unrelated mechanisms. Without this, GRUB's default (`Arch`) shows up in the boot menu no matter what `os-release` says:
 > ```bash
 > grep -q '^GRUB_DISTRIBUTOR=' /etc/default/grub \
 >   && sed -i 's/^GRUB_DISTRIBUTOR=.*/GRUB_DISTRIBUTOR="AvalOS"/' /etc/default/grub \

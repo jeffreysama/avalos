@@ -113,8 +113,21 @@ class Happy(HelperCase):
     def test_install_runs_a_fixed_pacman_command_for_a_pacman_app(self):
         code, out = self.run_main("install", "steam")
         self.assertEqual(code, 0, out)
-        self.assertEqual(self.pacman_args(), ["-S", "--noconfirm", "--needed", "--", "steam"])
+        self.assertEqual(self.pacman_args(),
+                         ["-S", "--noconfirm", "--needed", "--overwrite", "etc/lsb-release", "--", "steam"])
         self.assertIn("fake pacman", out, "la salida de pacman se reenvía a la GUI")
+
+    def test_the_only_overwrite_is_the_one_fixed_path_and_uninstall_has_none(self):
+        # Steam dependía de lsb-release y el instalador dejaba /etc/lsb-release sin paquete dueño:
+        # «exists in filesystem» abortaba todo. Ese archivo es la ÚNICA excepción; nada de globs ni '*'.
+        self.assertEqual(self.run_main("install", "steam")[0], 0)
+        args = self.pacman_args()
+        self.assertEqual(args.count("--overwrite"), 1)
+        self.assertEqual(args[args.index("--overwrite") + 1], "etc/lsb-release")
+        self.assertLess(args.index("--overwrite"), args.index("--"), "va antes del «--»: no es un nombre de paquete")
+        self.args_file.unlink(missing_ok=True)
+        self.assertEqual(self.run_main("uninstall", "firefox")[0], 0)
+        self.assertNotIn("--overwrite", self.pacman_args())
 
     def test_uninstall_works_for_pacman_and_aur_apps(self):
         for app_id, pkg in (("firefox", "firefox"), ("heroic", "heroic-games-launcher-bin")):

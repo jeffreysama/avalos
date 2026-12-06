@@ -100,6 +100,7 @@ RUTAS = [
     "configs/gtk/settings.ini",
     "configs/sddm/Main.qml",
     "configs/sddm/metadata.desktop",
+    "configs/pacman/avalos-lsb-release.hook",
 ]
 PIN_FILES = ["scripts/avalos-update-helper", "scripts/avalos-update"]
 HELPER = "scripts/avalos-update-helper"
