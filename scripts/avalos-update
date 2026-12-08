@@ -39,7 +39,7 @@ import webview
 # completo) — duplicado acá, no se importa uno del otro para no crear una
 # dependencia entre el helper con privilegios y este proceso sin privilegios.
 # `python3 scripts/gen-sync-manifest.py --pin` actualiza los dos juntos.
-AVALOS_SYNC_REF = "2bc5f2bbc91b0e4429d9a9a929783db741b6b581"
+AVALOS_SYNC_REF = "ed6df1fa9f1061d7ec3e03ea989f35d38999ea8f"
 REPO_RAW = f"https://raw.githubusercontent.com/jeffreysama/avalos/{AVALOS_SYNC_REF}"
 HELPER_BIN = "/usr/local/bin/avalos-update-helper"
 
