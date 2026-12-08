@@ -27,11 +27,12 @@ from avalos_installer.core.context import InstallContext
 from avalos_installer.core.session import InstallSession
 
 # Identidad AvalOS en /etc/lsb-release. Es EXACTAMENTE lo que deja el hook avalos-lsb-release.hook al
-# aplicarlo sobre el archivo de Arch (tests/test_lsb_release.py lo comprueba): si cambias uno, cambia el otro.
+# aplicarlo sobre el archivo REAL de Arch (tests/test_lsb_release.py lo comprueba): si cambias uno, cambia el
+# otro. El archivo de Arch ya no trae LSB_VERSION y el release va entre comillas; se confirmó con un `cat`
+# en un AvalOS real después de que corriera el hook.
 LSB_RELEASE_CONTENT = """\
-LSB_VERSION=1.4
 DISTRIB_ID=AvalOS
-DISTRIB_RELEASE=rolling
+DISTRIB_RELEASE="rolling"
 DISTRIB_CODENAME=avalos
 DISTRIB_DESCRIPTION="AvalOS"
 """

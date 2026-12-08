@@ -367,9 +367,8 @@ LOGO=avalos-logo
 EOF
 
 cat > /etc/lsb-release << 'EOF'
-LSB_VERSION=1.4
 DISTRIB_ID=AvalOS
-DISTRIB_RELEASE=rolling
+DISTRIB_RELEASE="rolling"
 DISTRIB_CODENAME=avalos
 DISTRIB_DESCRIPTION="AvalOS"
 EOF
@@ -384,7 +383,8 @@ cat > /etc/pacman.d/hooks/avalos-lsb-release.hook << 'EOF'
 # `lsb-release` se instala o se actualiza (el paquete trae el archivo de Arch y lo pisaría).
 # Mismo patrón que EndeavourOS (eos-hooks). Se instala en /etc/pacman.d/hooks/ (lo deja el
 # instalador y lo lleva `sync-system-files`). Es idempotente: se puede correr N veces.
-# Contenido resultante: LSB_VERSION, DISTRIB_ID=AvalOS, DISTRIB_RELEASE, DISTRIB_CODENAME=avalos,
+# El archivo de Arch (paquete lsb-release 2.0.r*) trae 3 líneas: DISTRIB_ID, DISTRIB_RELEASE="rolling" y
+# DISTRIB_DESCRIPTION. Resultado: DISTRIB_ID=AvalOS, DISTRIB_RELEASE="rolling", DISTRIB_CODENAME=avalos,
 # DISTRIB_DESCRIPTION="AvalOS" — idéntico a lo que escribe el instalador (test_lsb_release.py lo vigila).
 [Trigger]
 Operation = Install

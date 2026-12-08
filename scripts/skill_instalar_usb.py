@@ -19,7 +19,7 @@ import linecache
 import os
 import sys
 
-BUNDLE_SOURCE_SHA256 = "34bdfc19698ef476b6e8bc71bcd5a3d07c9247bd6057706b87616b6c29f6b54b"
+BUNDLE_SOURCE_SHA256 = "e09992130c593dfcca2dedcac25848d416df67e9bcc2b8fe6eb3c68fd98be188"
 
 # nombre del módulo -> (¿es paquete?, ruta de origen, código fuente). Las rutas son las del repo, para que los
 # errores y los tracebacks apunten a scripts/avalos_installer/… y no a este archivo.
@@ -4496,7 +4496,7 @@ def generate_fstab(session: InstallSession, ctx: InstallContext) -> bool:
     session.step("fstab", "done")
     return True
 '''),
-    # ── avalos_installer/system/locale.py (309 líneas)
+    # ── avalos_installer/system/locale.py (310 líneas)
     'avalos_installer.system.locale': (False, 'avalos_installer/system/locale.py', r'''"""
 system/locale.py — configuración regional (timezone, locale, keymap),
 identidad del sistema (hostname, os-release, GRUB_DISTRIBUTOR), password
@@ -4526,11 +4526,12 @@ from avalos_installer.core.context import InstallContext
 from avalos_installer.core.session import InstallSession
 
 # Identidad AvalOS en /etc/lsb-release. Es EXACTAMENTE lo que deja el hook avalos-lsb-release.hook al
-# aplicarlo sobre el archivo de Arch (tests/test_lsb_release.py lo comprueba): si cambias uno, cambia el otro.
+# aplicarlo sobre el archivo REAL de Arch (tests/test_lsb_release.py lo comprueba): si cambias uno, cambia el
+# otro. El archivo de Arch ya no trae LSB_VERSION y el release va entre comillas; se confirmó con un `cat`
+# en un AvalOS real después de que corriera el hook.
 LSB_RELEASE_CONTENT = """\
-LSB_VERSION=1.4
 DISTRIB_ID=AvalOS
-DISTRIB_RELEASE=rolling
+DISTRIB_RELEASE="rolling"
 DISTRIB_CODENAME=avalos
 DISTRIB_DESCRIPTION="AvalOS"
 """

@@ -43,8 +43,12 @@ from avalos_installer.system import pacstrap  # noqa: E402
 
 HOOK = ROOT / "configs" / "pacman" / "avalos-lsb-release.hook"
 UPDATE_HELPER = ROOT / "scripts" / "avalos-update-helper"
-# El archivo que trae el paquete lsb-release de Arch (tal cual, 4 líneas).
-ARCH_STOCK = 'LSB_VERSION=1.4\nDISTRIB_ID=Arch\nDISTRIB_RELEASE=rolling\nDISTRIB_DESCRIPTION="Arch Linux"\n'
+# El archivo que trae el paquete lsb-release de Arch 2.0.r* (3 líneas, con comillas, SIN LSB_VERSION). Un primer
+# borrador de este test usó la forma vieja del archivo (con LSB_VERSION=1.4) y pasaba sin ser la real; lo
+# delató el `cat` de un AvalOS de verdad tras correr el hook.
+ARCH_STOCK = 'DISTRIB_ID="Arch"\nDISTRIB_RELEASE="rolling"\nDISTRIB_DESCRIPTION="Arch Linux"\n'
+# Forma antigua del mismo archivo (EndeavourOS la veía así): el hook también tiene que dejarla bien.
+ARCH_STOCK_OLD = 'LSB_VERSION=1.4\nDISTRIB_ID=Arch\nDISTRIB_RELEASE=rolling\nDISTRIB_DESCRIPTION="Arch Linux"\n'
 HOOK_DEST = "/etc/pacman.d/hooks/avalos-lsb-release.hook"
 
 
@@ -125,6 +129,16 @@ class HookFile(unittest.TestCase):
 
     def test_it_turns_the_arch_file_into_exactly_what_the_installer_writes(self):
         self.assertEqual(self._run_hook_on(ARCH_STOCK), installer_locale.LSB_RELEASE_CONTENT)
+
+    def test_what_a_real_install_showed_after_the_hook_ran(self):
+        self.assertEqual(self._run_hook_on(ARCH_STOCK),
+                         'DISTRIB_ID=AvalOS\nDISTRIB_RELEASE="rolling"\nDISTRIB_CODENAME=avalos\nDISTRIB_DESCRIPTION="AvalOS"\n')
+
+    def test_the_old_shape_of_the_arch_file_still_ends_up_with_the_identity(self):
+        out = self._run_hook_on(ARCH_STOCK_OLD)
+        for line in ("DISTRIB_ID=AvalOS", "DISTRIB_CODENAME=avalos", 'DISTRIB_DESCRIPTION="AvalOS"', "LSB_VERSION=1.4"):
+            self.assertIn(line + "\n", out)
+        self.assertEqual(out.count("DISTRIB_CODENAME"), 1)
 
     def test_it_is_idempotent(self):
         once = self._run_hook_on(ARCH_STOCK)
