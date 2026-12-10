@@ -117,7 +117,7 @@ class StoreFlatpak(unittest.TestCase):
         self.events = []
         self.api._log = lambda app_id, msg: self.events.append(("log", msg))
         self.api._finish = lambda app_id, kind, ok, msg, **kw: self.events.append(("finish", ok))
-        self.api._stream = lambda app_id, proc: 0
+        self.api._stream = lambda app_id, proc, idle_timeout=180, tail=None: 0   # misma firma que el real
         self.api._notify = lambda msg: None
         self.calls = []
         self.remote_rc = 0

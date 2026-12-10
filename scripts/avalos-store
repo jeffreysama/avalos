@@ -115,6 +115,8 @@ STRINGS = {
         "done_external": "Continuing in the terminal window",
         "err_install": "Install failed, check the log above",
         "err_uninstall": "Removal failed, check the log above",
+        "status_failed_install": "Install failed", "status_failed_uninstall": "Removal failed",
+        "btn_retry": "Retry", "btn_view_log": "View log",
         "err_notfound": "App not found in the catalog",
         "err_nopkexec": "pkexec is not available",
         "err_noflatpak": "Flatpak is not installed",
@@ -149,6 +151,8 @@ STRINGS = {
         "done_external": "Continúa en la ventana de terminal",
         "err_install": "Falló la instalación, revisa el log de arriba",
         "err_uninstall": "Falló la desinstalación, revisa el log de arriba",
+        "status_failed_install": "Falló la instalación", "status_failed_uninstall": "Falló la desinstalación",
+        "btn_retry": "Reintentar", "btn_view_log": "Ver log",
         "err_notfound": "App no encontrada en el catálogo",
         "err_nopkexec": "pkexec no está disponible",
         "err_noflatpak": "Flatpak no está instalado",
@@ -183,6 +187,8 @@ STRINGS = {
         "done_external": "请在终端窗口中继续",
         "err_install": "安装失败，请查看上方日志",
         "err_uninstall": "卸载失败，请查看上方日志",
+        "status_failed_install": "安装失败", "status_failed_uninstall": "卸载失败",
+        "btn_retry": "重试", "btn_view_log": "查看日志",
         "err_notfound": "目录中未找到该应用",
         "err_nopkexec": "pkexec 不可用",
         "err_noflatpak": "未安装 Flatpak",
@@ -217,6 +223,8 @@ STRINGS = {
         "done_external": "ターミナルウィンドウで続行してください",
         "err_install": "インストールに失敗しました。上のログを確認してください",
         "err_uninstall": "アンインストールに失敗しました。上のログを確認してください",
+        "status_failed_install": "インストールに失敗", "status_failed_uninstall": "アンインストールに失敗",
+        "btn_retry": "再試行", "btn_view_log": "ログを表示",
         "err_notfound": "カタログにこのアプリが見つかりません",
         "err_nopkexec": "pkexec が利用できません",
         "err_noflatpak": "Flatpak がインストールされていません",
@@ -287,6 +295,40 @@ def spawn_terminal(term, title, argv):
     if term == "foot":
         return subprocess.Popen([term, "-T", title] + list(argv))
     return subprocess.Popen([term, "-e"] + list(argv))
+
+
+def failure_reason(lines, limit=200):
+    """El motivo corto de un fallo, a partir de la salida de pacman / flatpak / avalos-store-helper.
+
+    Hasta ahora un fallo era invisible: la tarjeta volvía en silencio al botón «Install» y el mensaje de pacman
+    ("lsb-release: /etc/lsb-release exists in filesystem") solo quedaba en el log de la ventana de detalles.
+    Aquí se saca la ÚLTIMA línea «error: …» (o la del helper) más hasta 2 líneas de detalle que la siguen
+    ("Errors occurred…" y los «warning:» ya no son detalle). Devuelve "" si no hay nada reconocible: quien
+    llama usa entonces el mensaje genérico. Solo se usa como texto (textContent), nunca como HTML.
+    """
+    clean = [ln.strip() for ln in lines if ln and ln.strip()]
+    stop = ("error:", "warning:", "errors occurred")
+    for i in range(len(clean) - 1, -1, -1):
+        m = re.match(r"(?i)^(?:error|avalos-store-helper)\s*:\s*(.+)$", clean[i])
+        if not m:
+            continue
+        reason = m.group(1).strip()
+        detail = []
+        for nxt in clean[i + 1:i + 3]:
+            if nxt.lower().startswith(stop):
+                break
+            detail.append(nxt)
+        if detail:
+            reason += " — " + "; ".join(detail)
+        return _clip(reason, limit)
+    for ln in reversed(clean):
+        if ln.startswith("sin salida por"):          # el idle_timeout de _stream: proceso colgado
+            return _clip(ln, limit)
+    return ""
+
+
+def _clip(text, limit):
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
 def installed_snapshot():
@@ -759,31 +801,39 @@ class StoreAPI:
     def _log(self, app_id, message):
         self._emit(app_id, "log", {"message": message})
 
-    def _finish(self, app_id, action, ok, message="", external=False):
-        self._emit(app_id, "finish", {"action": action, "ok": ok, "message": message, "external": external})
+    def _finish(self, app_id, action, ok, message="", external=False, reason=""):
+        self._emit(app_id, "finish", {"action": action, "ok": ok, "message": message, "external": external,
+                                      "reason": reason})
 
-    def _stream(self, app_id, proc, idle_timeout=180):
+    def _stream(self, app_id, proc, idle_timeout=180, tail=None):
         # idle_timeout: sin esto, un pkexec/pacman/flatpak colgado (esperando
         # auth, o cualquier otro motivo) deja el Store esperando para siempre
         # sin ninguna señal — mismo bug ya confirmado en avalos-update-helper.
         # No es un límite de duración total: una descarga grande que sigue
         # imprimiendo progreso nunca lo dispara, solo el silencio total.
+        # tail: lista opcional donde se acumulan las últimas líneas (para failure_reason si falla).
+        def see(line):
+            self._log(app_id, line)
+            if tail is not None:
+                tail.append(line)
+                del tail[:-60]
+
         try:
             while True:
                 listo, _, _ = select.select([proc.stdout], [], [], idle_timeout)
                 if not listo:
                     proc.kill()
                     proc.wait()
-                    self._log(app_id, f"sin salida por {idle_timeout}s — se mató el proceso (colgado).")
+                    see(f"sin salida por {idle_timeout}s — se mató el proceso (colgado).")
                     return 124
                 linea = proc.stdout.readline()
                 if linea == "":
                     break
-                self._log(app_id, linea.rstrip())
+                see(linea.rstrip())
         except Exception as e:
             # Lectura rota (con errors="replace" no debería pasar): sin poder vigilar la salida, no se
             # deja al hijo suelto.
-            self._log(app_id, f"error leyendo la salida: {e}")
+            see(f"error leyendo la salida: {e}")
             proc.kill()
             proc.wait()
             return proc.returncode
@@ -836,10 +886,11 @@ class StoreAPI:
                     privileged_pacman_cmd("install", app),
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                 )
-                rc = self._stream(app_id, proc)
+                tail = []
+                rc = self._stream(app_id, proc, tail=tail)
                 ok = rc == 0
                 msg = T["done_install"].format(name=name) if ok else T["err_install"]
-                self._finish(app_id, "install", ok, msg)
+                self._finish(app_id, "install", ok, msg, reason="" if ok else failure_reason(tail))
                 if ok:
                     self._notify(msg)
             elif source == "flatpak":
@@ -851,10 +902,11 @@ class StoreAPI:
                     ["flatpak", "install", "--user", "--noninteractive", "-y", "flathub", pkg],
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                 )
-                rc = self._stream(app_id, proc)
+                tail = []
+                rc = self._stream(app_id, proc, tail=tail)
                 ok = rc == 0
                 msg = T["done_install"].format(name=name) if ok else T["err_install"]
-                self._finish(app_id, "install", ok, msg)
+                self._finish(app_id, "install", ok, msg, reason="" if ok else failure_reason(tail))
                 if ok:
                     self._notify(msg)
             elif source == "aur":
@@ -889,10 +941,11 @@ class StoreAPI:
                     privileged_pacman_cmd("uninstall", app),
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                 )
-                rc = self._stream(app_id, proc)
+                tail = []
+                rc = self._stream(app_id, proc, tail=tail)
                 ok = rc == 0
                 msg = T["done_uninstall"].format(name=name) if ok else T["err_uninstall"]
-                self._finish(app_id, "uninstall", ok, msg)
+                self._finish(app_id, "uninstall", ok, msg, reason="" if ok else failure_reason(tail))
                 if ok:
                     self._notify(msg)
             elif source == "flatpak":
@@ -900,10 +953,11 @@ class StoreAPI:
                     ["flatpak", "uninstall", "--user", "-y", pkg],
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                 )
-                rc = self._stream(app_id, proc)
+                tail = []
+                rc = self._stream(app_id, proc, tail=tail)
                 ok = rc == 0
                 msg = T["done_uninstall"].format(name=name) if ok else T["err_uninstall"]
-                self._finish(app_id, "uninstall", ok, msg)
+                self._finish(app_id, "uninstall", ok, msg, reason="" if ok else failure_reason(tail))
                 if ok:
                     self._notify(msg)
             else:
@@ -996,6 +1050,12 @@ def _build_html():
   .installed-row .btn { flex: 1; }
   .progress-row { display: flex; align-items: center; gap: 7px; font-size: 11px; color: var(--blue); padding: 8px 0; }
   .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--blue); animation: pulse 1s ease-in-out infinite; }
+  .err-note { color: var(--red); font-size: 11px; margin-bottom: 6px; }
+  .err-note .err-title { font-weight: 600; }
+  .err-note .err-reason { opacity: .85; margin-top: 2px; overflow: hidden; word-break: break-word;
+                          display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+  .err-note .err-log { background: none; border: 0; padding: 0; margin-top: 3px; color: var(--blue);
+                       font: inherit; text-decoration: underline; cursor: pointer; }
   @keyframes pulse { 0%, 100% { opacity: .3; } 50% { opacity: 1; } }
 
   .empty { text-align: center; margin-top: 14vh; color: var(--text-dim); grid-column: 1/-1; }
@@ -1258,6 +1318,17 @@ function buildActionArea(appId) {
     return wrap;
   }
 
+  // Un fallo ya no se esconde: la tarjeta dice qué falló (la línea de error de pacman/flatpak), deja reintentar
+  // y abre el log con un clic. Antes volvía en silencio al botón «Install» y nadie veía el motivo.
+  const failed = prog && prog.status === 'error';
+  const withNote = (row) => {
+    if (!failed) return row;
+    const box = document.createElement('div');
+    box.appendChild(buildErrorNote(appId, prog));
+    box.appendChild(row);
+    return box;
+  };
+
   if (installed) {
     wrap.className = 'installed-row';
     const openBtn = document.createElement('button');
@@ -1267,14 +1338,35 @@ function buildActionArea(appId) {
     delBtn.className = 'btn btn-danger-ghost'; delBtn.textContent = '🗑'; delBtn.title = T.btn_uninstall;
     delBtn.addEventListener('click', (e) => { e.stopPropagation(); doUninstall(appId); });
     wrap.appendChild(openBtn); wrap.appendChild(delBtn);
-    return wrap;
+    return withNote(wrap);
   }
 
   const btn = document.createElement('button');
-  btn.className = 'btn btn-primary'; btn.textContent = T.btn_install;
+  btn.className = 'btn btn-primary'; btn.textContent = failed ? T.btn_retry : T.btn_install;
   btn.addEventListener('click', (e) => { e.stopPropagation(); doInstall(appId); });
   wrap.appendChild(btn);
-  return wrap;
+  return withNote(wrap);
+}
+
+function buildErrorNote(appId, prog) {
+  // Todo con textContent: la salida de pacman es texto de fuera, nunca HTML.
+  const note = document.createElement('div'); note.className = 'err-note';
+  const title = document.createElement('div'); title.className = 'err-title';
+  title.textContent = '⚠ ' + (prog.action === 'uninstall' ? T.status_failed_uninstall : T.status_failed_install);
+  note.appendChild(title);
+  // El motivo: la línea de error que sacó el backend o, si el mensaje no es el genérico («revisa el log»),
+  // el propio mensaje («Flatpak is not installed», «pkexec is not available»…).
+  const generic = prog.message === T.err_install || prog.message === T.err_uninstall;
+  const why = prog.reason || (generic ? '' : (prog.message || ''));
+  if (why) {
+    const r = document.createElement('div'); r.className = 'err-reason';
+    r.textContent = why; r.title = why;
+    note.appendChild(r);
+  }
+  const logBtn = document.createElement('button'); logBtn.className = 'err-log'; logBtn.textContent = T.btn_view_log;
+  logBtn.addEventListener('click', (e) => { e.stopPropagation(); openModal(appId); });
+  note.appendChild(logBtn);
+  return note;
 }
 
 function openModal(appId) {
@@ -1454,7 +1546,7 @@ function onBackendEvent(packet) {
     if (STATE.openAppId === appId) renderModal();
   } else if (packet.event === 'finish') {
     const status = packet.external ? 'external' : (packet.ok ? 'done' : 'error');
-    STATE.progress[appId] = { status: status, message: packet.message, action: packet.action };
+    STATE.progress[appId] = { status: status, message: packet.message, action: packet.action, reason: packet.reason || '' };
     if (packet.ok && !packet.external) {
       if (packet.action === 'install') STATE.installedIds.add(appId);
       if (packet.action === 'uninstall') STATE.installedIds.delete(appId);
