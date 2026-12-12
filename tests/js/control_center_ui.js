@@ -1,10 +1,11 @@
 // Prueba de humo del front-end de avalos-control con jsdom (sin navegador).
-//   node control_center_ui.js <pagina.html> <idioma>      (jsdom en NODE_PATH)
+//   node control_center_ui.js <pagina.html> <idioma> <n_tarjetas>      (jsdom en NODE_PATH)
 // Imprime una línea "ok: ..." por comprobación y sale con 1 en la primera que falle.
 const fs = require('fs');
 const { JSDOM } = require('jsdom');
 
-const [, , file, lang] = process.argv;
+const [, , file, lang, tiles] = process.argv;
+const TILE_COUNT = Number(tiles);   // len(TILES) del módulo: ya no hay un 15 a mano que se desfase
 const html = fs.readFileSync(file, 'utf8');
 const STR = JSON.parse(/const S = (\{.*?\});\nconst TILES/s.exec(html)[1]);
 
@@ -39,7 +40,7 @@ const type = (text) => { const s = q('#search'); s.value = text; s.dispatchEvent
   check(doc.documentElement.lang === (lang === 'zh' ? 'zh-CN' : lang), 'lang del documento');
   check(q('#title').textContent === STR.title, 'título');
   check(q('.accent') === null || q('.accent').textContent === 'AvalOS', 'AvalOS con degradado en el título');
-  check(qa('.tile').length === 15, '15 lanzadores dibujados');
+  check(qa('.tile').length === TILE_COUNT && TILE_COUNT > 0, `${TILE_COUNT} lanzadores dibujados`);
   check(qa('#groups h2').length === 5, '5 grupos');
   check(qa('.fact').length === 6 && qa('.fact .v').every((v) => v.textContent === '—'), 'resumen con «—» antes de cargar');
 
@@ -69,7 +70,7 @@ const type = (text) => { const s = q('#search'); s.value = text; s.dispatchEvent
   type('<img src=x onerror=alert(1)>');
   check(qa('img').length === 0 && q('#empty').textContent.includes('<img'), 'lo buscado se muestra como texto, nunca como HTML');
   type('');
-  check(qa('.tile').length === 15 && !q('#overview').classList.contains('hidden'), 'vaciar la búsqueda lo restaura todo');
+  check(qa('.tile').length === TILE_COUNT && !q('#overview').classList.contains('hidden'), 'vaciar la búsqueda lo restaura todo');
 
   // Enter abre el primer resultado activo (el Doctor está desactivado, así que no cuenta)
   type('health'); calls.length = 0;

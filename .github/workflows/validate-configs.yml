@@ -50,6 +50,15 @@ jobs:
       - name: Coherencia del manifiesto de sync
         run: /usr/bin/python3 scripts/gen-sync-manifest.py --check
 
+      # jsdom: carga las páginas de pywebview (Store, Game Center, Centro de control) en un DOM simulado para
+      # tests/test_*_ui.py. Sin él esas pruebas se SALTAN en silencio —así una llevó semanas rota sin que nadie
+      # lo viera— y tests/test_ui_tests_run_in_ci.py falla si aquí no queda instalado. Versión exacta y sin
+      # scripts de instalación (solo es para pruebas); la 26.x corre en cualquier Node >= 18 de los runners.
+      - name: Instalar jsdom (pruebas de la interfaz)
+        run: |
+          npm install --prefix "$RUNNER_TEMP/ui-tests" --ignore-scripts --no-audit --no-fund jsdom@26.1.0
+          echo "NODE_PATH=$RUNNER_TEMP/ui-tests/node_modules" >> "$GITHUB_ENV"
+
       # Pruebas del instalador (stdlib, sin disco ni firmware reales): hoy cubren el rollback
       # de una instalación fallida. Correr local: python3 -m unittest discover -s tests -v
       - name: Pruebas del instalador

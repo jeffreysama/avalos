@@ -20,12 +20,22 @@ NODE = shutil.which("node")
 UI_TEST = ROOT / "tests" / "js" / "control_center_ui.js"
 
 
-def render(lang):
+def load_module():
     loader = importlib.machinery.SourceFileLoader("avalos_control_ui", str(ROOT / "scripts" / "avalos-control"))
     spec = importlib.util.spec_from_loader(loader.name, loader)
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
-    return module._render_html(lang)
+    return module
+
+
+def render(lang):
+    return load_module()._render_html(lang)
+
+
+def tile_count():
+    """Cuántas tarjetas define el módulo. La prueba jsdom llevaba un «15» fijo que se desfasó cuando el parche
+    de idioma añadió la tarjeta Idioma (16), y como en el CI jsdom no estaba instalado nadie lo notó."""
+    return len(load_module().TILES)
 
 
 def jsdom_available():
@@ -54,7 +64,8 @@ class Smoke(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 page = Path(tmp) / f"page-{lang}.html"
                 page.write_text(render(lang), encoding="utf-8")
-                res = subprocess.run([NODE, str(UI_TEST), str(page), lang], capture_output=True, text=True, timeout=120)
+                res = subprocess.run([NODE, str(UI_TEST), str(page), lang, str(tile_count())],
+                                     capture_output=True, text=True, timeout=120)
             self.assertEqual(res.returncode, 0, f"{lang}:\n{res.stdout}\n{res.stderr}")
             self.assertIn("TODO OK", res.stdout)
 
