@@ -1,0 +1,16 @@
+# AvalOS (2 de 2): devuelve tu /usr/lib/os-release DESPUÉS de actualizar el paquete `filesystem` (es el par de
+# avalos-os-release-save.hook, que lo guardó antes: ahí está el porqué). Solo restaura si la copia guardada es
+# de AvalOS (ID=avalos) y la borra siempre: es idempotente y, sin copia, no hace nada. Si el archivo que dejó
+# pacman ya era de AvalOS, queda igual. `pacman -Qkk filesystem` seguirá avisando de que /usr/lib/os-release
+# cambió: es lo esperado. Se instala en /etc/pacman.d/hooks/ (lo deja el instalador y lo lleva
+# `sync-system-files`). tests/test_os_release_hook.py vigila este par.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = filesystem
+
+[Action]
+Description = Restoring the AvalOS identity of /usr/lib/os-release...
+When = PostTransaction
+Exec = /usr/bin/sh -c 'if /usr/bin/grep -qsx ID=avalos /run/avalos-os-release.saved; then /usr/bin/install -m 0644 /run/avalos-os-release.saved /usr/lib/os-release; fi; /usr/bin/rm -f /run/avalos-os-release.saved'

@@ -57,6 +57,30 @@ def write_lsb_identity(session: InstallSession) -> None:
         session.log(session.t("log-lsb-hook-missing"), "warn")
 
 
+# Par de hooks de pacman que conserva /usr/lib/os-release (lo posee `filesystem`, que lo pisaría al actualizarse).
+# No hay contenido que mantener en sincronía con write_os_release: los hooks guardan el archivo que haya (BUILD_ID
+# incluido) y lo devuelven tal cual (tests/test_os_release_hook.py). Data en configs/, igual que el hook de lsb-release.
+OS_RELEASE_HOOKS = (
+    ("pacman/avalos-os-release-save.hook", "etc/pacman.d/hooks/avalos-os-release-save.hook"),
+    ("pacman/avalos-os-release-restore.hook", "etc/pacman.d/hooks/avalos-os-release-restore.hook"),
+)
+
+
+def write_os_release_hooks(session: InstallSession) -> None:
+    """Los dos hooks que conservan la identidad AvalOS de /usr/lib/os-release cuando pacman actualiza `filesystem`.
+
+    El archivo lo posee `filesystem` (por eso `pacman -Qkk filesystem` lo marca como modificado, y es lo esperado):
+    sin los hooks, la primera actualización del paquete lo reemplaza por el de Arch. Sin los hooks en el live no hay
+    fallback embebido (principio del proyecto): se avisa del que falte y el archivo queda con la identidad igual.
+    """
+    for config, target in OS_RELEASE_HOOKS:
+        hook = read_config(config)
+        if hook:
+            session.write_file(target, hook)
+        else:
+            session.log(session.t("log-os-release-hook-missing", hook=config), "warn")
+
+
 def write_os_release(session: InstallSession) -> None:
     """/etc/os-release de AvalOS. BUILD_ID es el build de la ISO con la que se instaló (el sello del CI, ver
     core/buildstamp.py), o «rolling» si la ISO no trae sello; Fastfetch lo muestra en su línea OS."""
@@ -189,6 +213,7 @@ def configure_locale(session: InstallSession, ctx: InstallContext, kernel_pkg: s
     # asi que el menu quedaba diciendo "Arch Linux" para siempre por
     # mas que el archivo en si ya dijera AvalOS.
     write_os_release(session)
+    write_os_release_hooks(session)
     write_lsb_identity(session)
 
     # BUG-FIX (GRUB siempre decia "Arch Linux"): GRUB_DISTRIBUTOR en

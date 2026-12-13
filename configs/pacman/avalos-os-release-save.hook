@@ -1,0 +1,19 @@
+# AvalOS (1 de 2): guarda tu /usr/lib/os-release ANTES de que pacman actualice el paquete `filesystem`.
+# /usr/lib/os-release (y /etc/os-release, que es un enlace a él) lo posee `filesystem`, y el paquete trae el
+# archivo de Arch: sin este par de hooks, la primera actualización de `filesystem` deja el sistema diciendo
+# «Arch Linux» (ID=arch). No se interpreta ni se reescribe nada: se guarda el archivo tal cual —BUILD_ID
+# incluido— y avalos-os-release-restore.hook lo devuelve al terminar la transacción.
+# Solo guarda si el archivo actual ES de AvalOS (ID=avalos): sobre un archivo de Arch no hay nada que
+# conservar. La copia va a /run, que se vacía sola al reiniciar. Se instala en /etc/pacman.d/hooks/ (lo deja
+# el instalador y lo lleva `sync-system-files`). Sin AbortOnFail: un fallo aquí nunca debe impedir actualizar.
+# tests/test_os_release_hook.py vigila este par.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = filesystem
+
+[Action]
+Description = Saving the AvalOS identity of /usr/lib/os-release...
+When = PreTransaction
+Exec = /usr/bin/sh -c 'if /usr/bin/grep -qsx ID=avalos /usr/lib/os-release; then /usr/bin/install -m 0644 /usr/lib/os-release /run/avalos-os-release.saved; fi'

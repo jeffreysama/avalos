@@ -19,7 +19,7 @@ import linecache
 import os
 import sys
 
-BUNDLE_SOURCE_SHA256 = "e09992130c593dfcca2dedcac25848d416df67e9bcc2b8fe6eb3c68fd98be188"
+BUNDLE_SOURCE_SHA256 = "7330f23b18227745d04f60c5df12749d39dad15f70ad76178fe1905908a2abff"
 
 # nombre del módulo -> (¿es paquete?, ruta de origen, código fuente). Las rutas son las del repo, para que los
 # errores y los tracebacks apunten a scripts/avalos_installer/… y no a este archivo.
@@ -4496,7 +4496,7 @@ def generate_fstab(session: InstallSession, ctx: InstallContext) -> bool:
     session.step("fstab", "done")
     return True
 '''),
-    # ── avalos_installer/system/locale.py (310 líneas)
+    # ── avalos_installer/system/locale.py (335 líneas)
     'avalos_installer.system.locale': (False, 'avalos_installer/system/locale.py', r'''"""
 system/locale.py — configuración regional (timezone, locale, keymap),
 identidad del sistema (hostname, os-release, GRUB_DISTRIBUTOR), password
@@ -4554,6 +4554,30 @@ def write_lsb_identity(session: InstallSession) -> None:
         session.write_file(LSB_HOOK_TARGET, hook)
     else:
         session.log(session.t("log-lsb-hook-missing"), "warn")
+
+
+# Par de hooks de pacman que conserva /usr/lib/os-release (lo posee `filesystem`, que lo pisaría al actualizarse).
+# No hay contenido que mantener en sincronía con write_os_release: los hooks guardan el archivo que haya (BUILD_ID
+# incluido) y lo devuelven tal cual (tests/test_os_release_hook.py). Data en configs/, igual que el hook de lsb-release.
+OS_RELEASE_HOOKS = (
+    ("pacman/avalos-os-release-save.hook", "etc/pacman.d/hooks/avalos-os-release-save.hook"),
+    ("pacman/avalos-os-release-restore.hook", "etc/pacman.d/hooks/avalos-os-release-restore.hook"),
+)
+
+
+def write_os_release_hooks(session: InstallSession) -> None:
+    """Los dos hooks que conservan la identidad AvalOS de /usr/lib/os-release cuando pacman actualiza `filesystem`.
+
+    El archivo lo posee `filesystem` (por eso `pacman -Qkk filesystem` lo marca como modificado, y es lo esperado):
+    sin los hooks, la primera actualización del paquete lo reemplaza por el de Arch. Sin los hooks en el live no hay
+    fallback embebido (principio del proyecto): se avisa del que falte y el archivo queda con la identidad igual.
+    """
+    for config, target in OS_RELEASE_HOOKS:
+        hook = read_config(config)
+        if hook:
+            session.write_file(target, hook)
+        else:
+            session.log(session.t("log-os-release-hook-missing", hook=config), "warn")
 
 
 def write_os_release(session: InstallSession) -> None:
@@ -4688,6 +4712,7 @@ def configure_locale(session: InstallSession, ctx: InstallContext, kernel_pkg: s
     # asi que el menu quedaba diciendo "Arch Linux" para siempre por
     # mas que el archivo en si ya dijera AvalOS.
     write_os_release(session)
+    write_os_release_hooks(session)
     write_lsb_identity(session)
 
     # BUG-FIX (GRUB siempre decia "Arch Linux"): GRUB_DISTRIBUTOR en

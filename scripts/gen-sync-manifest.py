@@ -101,6 +101,8 @@ RUTAS = [
     "configs/sddm/Main.qml",
     "configs/sddm/metadata.desktop",
     "configs/pacman/avalos-lsb-release.hook",
+    "configs/pacman/avalos-os-release-save.hook",
+    "configs/pacman/avalos-os-release-restore.hook",
 ]
 PIN_FILES = ["scripts/avalos-update-helper", "scripts/avalos-update"]
 HELPER = "scripts/avalos-update-helper"

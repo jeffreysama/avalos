@@ -399,6 +399,53 @@ Exec = /usr/bin/sed -i -e 's/^DISTRIB_ID=.*/DISTRIB_ID=AvalOS/' -e 's/^DISTRIB_D
 EOF
 ```
 
+`/usr/lib/os-release` (the file `/etc/os-release` points to) belongs to Arch's `filesystem` package, so the first time pacman updates `filesystem` it puts Arch's copy back and the system says "Arch Linux" again. Two hooks prevent that: one saves the file before the transaction and the other restores it afterwards. They do not read or rewrite anything in it, so `BUILD_ID` and every other line come back exactly as they were:
+
+```bash
+cat > /etc/pacman.d/hooks/avalos-os-release-save.hook << 'EOF'
+# AvalOS (1 de 2): guarda tu /usr/lib/os-release ANTES de que pacman actualice el paquete `filesystem`.
+# /usr/lib/os-release (y /etc/os-release, que es un enlace a él) lo posee `filesystem`, y el paquete trae el
+# archivo de Arch: sin este par de hooks, la primera actualización de `filesystem` deja el sistema diciendo
+# «Arch Linux» (ID=arch). No se interpreta ni se reescribe nada: se guarda el archivo tal cual —BUILD_ID
+# incluido— y avalos-os-release-restore.hook lo devuelve al terminar la transacción.
+# Solo guarda si el archivo actual ES de AvalOS (ID=avalos): sobre un archivo de Arch no hay nada que
+# conservar. La copia va a /run, que se vacía sola al reiniciar. Se instala en /etc/pacman.d/hooks/ (lo deja
+# el instalador y lo lleva `sync-system-files`). Sin AbortOnFail: un fallo aquí nunca debe impedir actualizar.
+# tests/test_os_release_hook.py vigila este par.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = filesystem
+
+[Action]
+Description = Saving the AvalOS identity of /usr/lib/os-release...
+When = PreTransaction
+Exec = /usr/bin/sh -c 'if /usr/bin/grep -qsx ID=avalos /usr/lib/os-release; then /usr/bin/install -m 0644 /usr/lib/os-release /run/avalos-os-release.saved; fi'
+EOF
+
+cat > /etc/pacman.d/hooks/avalos-os-release-restore.hook << 'EOF'
+# AvalOS (2 de 2): devuelve tu /usr/lib/os-release DESPUÉS de actualizar el paquete `filesystem` (es el par de
+# avalos-os-release-save.hook, que lo guardó antes: ahí está el porqué). Solo restaura si la copia guardada es
+# de AvalOS (ID=avalos) y la borra siempre: es idempotente y, sin copia, no hace nada. Si el archivo que dejó
+# pacman ya era de AvalOS, queda igual. `pacman -Qkk filesystem` seguirá avisando de que /usr/lib/os-release
+# cambió: es lo esperado. Se instala en /etc/pacman.d/hooks/ (lo deja el instalador y lo lleva
+# `sync-system-files`). tests/test_os_release_hook.py vigila este par.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = filesystem
+
+[Action]
+Description = Restoring the AvalOS identity of /usr/lib/os-release...
+When = PostTransaction
+Exec = /usr/bin/sh -c 'if /usr/bin/grep -qsx ID=avalos /run/avalos-os-release.saved; then /usr/bin/install -m 0644 /run/avalos-os-release.saved /usr/lib/os-release; fi; /usr/bin/rm -f /run/avalos-os-release.saved'
+EOF
+```
+
+`pacman -Qkk filesystem` will keep reporting `/usr/lib/os-release` as modified (its size, date and checksum differ from the package's). That is expected.
+
 > **The GRUB menu title is a separate setting from `os-release`.** If you're using GRUB (step 17), its `10_linux` menu-generation script actually reads `GRUB_DISTRIBUTOR` from `/etc/default/grub`, not `os-release` — the two are unrelated mechanisms. Without this, GRUB's default (`Arch`) shows up in the boot menu no matter what `os-release` says:
 > ```bash
 > grep -q '^GRUB_DISTRIBUTOR=' /etc/default/grub \

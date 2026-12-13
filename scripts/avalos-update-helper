@@ -918,6 +918,12 @@ def cmd_sync_system_files(args: argparse.Namespace) -> None:
         # instalaciones anteriores a este cambio (donde /etc/lsb-release no tenía paquete) instalaban Steam y se
         # quedaban con el archivo de Arch.
         ("configs/pacman/avalos-lsb-release.hook", "/etc/pacman.d/hooks/avalos-lsb-release.hook", 0o644),
+        # Par de hooks que conserva /usr/lib/os-release: lo posee el paquete filesystem, que lo pisaría con el de Arch
+        # en su próxima actualización. Uno lo guarda antes de la transacción y el otro lo devuelve después. Van directo
+        # a donde pacman los lee (como el hook de lsb-release): sin estas líneas las instalaciones anteriores a este
+        # cambio quedaban desprotegidas.
+        ("configs/pacman/avalos-os-release-save.hook", "/etc/pacman.d/hooks/avalos-os-release-save.hook", 0o644),
+        ("configs/pacman/avalos-os-release-restore.hook", "/etc/pacman.d/hooks/avalos-os-release-restore.hook", 0o644),
     ]
 
     # Fail closed: sin manifiesto verificable, no se escribe NADA (ver
