@@ -25,9 +25,11 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from html import escape as html_escape
 from pathlib import Path
 
 try:
@@ -126,6 +128,7 @@ STRINGS = {
         "installed_label": "Installed",
         "confirm_uninstall": "Uninstall {name}?",
         "status_installing": "Installing…", "status_uninstalling": "Removing…",
+        "notify_failed_install": "Couldn't install {name}", "notify_failed_uninstall": "Couldn't remove {name}",
     },
     "es": {
         "title": "AvalOS — Tienda",
@@ -162,6 +165,7 @@ STRINGS = {
         "installed_label": "Instalado",
         "confirm_uninstall": "¿Desinstalar {name}?",
         "status_installing": "Instalando…", "status_uninstalling": "Desinstalando…",
+        "notify_failed_install": "No se pudo instalar {name}", "notify_failed_uninstall": "No se pudo desinstalar {name}",
     },
     "zh": {
         "title": "AvalOS — 应用商店",
@@ -198,6 +202,7 @@ STRINGS = {
         "installed_label": "已安装",
         "confirm_uninstall": "卸载 {name}？",
         "status_installing": "正在安装…", "status_uninstalling": "正在卸载…",
+        "notify_failed_install": "无法安装 {name}", "notify_failed_uninstall": "无法卸载 {name}",
     },
     "ja": {
         "title": "AvalOS — ストア",
@@ -234,6 +239,7 @@ STRINGS = {
         "installed_label": "インストール済み",
         "confirm_uninstall": "{name} をアンインストールしますか？",
         "status_installing": "インストール中…", "status_uninstalling": "アンインストール中…",
+        "notify_failed_install": "{name} をインストールできませんでした", "notify_failed_uninstall": "{name} をアンインストールできませんでした",
     },
 }
 T = STRINGS[LANG]
@@ -329,6 +335,85 @@ def failure_reason(lines, limit=200):
 
 def _clip(text, limit):
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+# ── Log en disco y aviso de fallo (dic 2026) ──────────────────────────────────────────────────────────────────
+# La tarjeta ya muestra el motivo de un fallo (failure_reason), pero el log del modal vive en memoria y la tarjeta
+# solo se ve con la ventana abierta y a la vista. Dos cosas más: un log persistente en
+# ~/.local/state/avalos/store.log (para revisarlo después o adjuntarlo a un reporte) y una notificación de escritorio
+# cuando algo falla (la instalación puede estar corriendo con la ventana en otro escritorio).
+STORE_LOG_LIMIT = 512 * 1024    # al llegar a este tamaño store.log pasa a store.log.1 (el .1 anterior se descarta)
+STORE_LOG_LINE_MAX = 500        # una línea de progreso de pacman con cientos de \r puede pesar decenas de KB
+_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def store_state_dir():
+    """$XDG_STATE_HOME/avalos, o ~/.local/state/avalos. La spec de XDG manda ignorar las rutas relativas."""
+    base = os.environ.get("XDG_STATE_HOME", "")
+    root = Path(base) if base and os.path.isabs(base) else Path.home() / ".local" / "state"
+    return root / "avalos"
+
+
+def _log_lines(text, limit=STORE_LOG_LINE_MAX):
+    r"""Las líneas seguras de un mensaje para el archivo: sin secuencias ANSI ni caracteres de control, solo con el
+    último «redibujado» de una barra de progreso (los \r de pacman) y recortadas. Un mensaje de varias líneas
+    (p. ej. una excepción) da varias; las vacías se descartan. Se separa solo por \n: str.splitlines() también corta
+    en \r y perdería justo el redibujado."""
+    out = []
+    for raw in str(text).split("\n"):
+        parts = [p for p in _ANSI_RE.sub("", raw).split("\r") if p.strip()]
+        line = _CTRL_RE.sub("", parts[-1]).strip() if parts else ""
+        if line:
+            out.append(_clip(line, limit))
+    return out
+
+
+def _mkdir_private(folder):
+    """Crea las carpetas que falten con permisos 0700 (lo que pide la spec de XDG para estos directorios)."""
+    missing = []
+    while not folder.exists():
+        missing.append(folder)
+        folder = folder.parent
+    for d in reversed(missing):
+        d.mkdir(mode=0o700, exist_ok=True)
+
+
+class StoreLog:
+    """Log persistente de la tienda: una línea por evento, rotación por tamaño y permisos 0600.
+
+    Nunca debe estorbar una instalación: un error de disco (carpeta de solo lectura, disco lleno, el archivo es un
+    enlace simbólico…) se traga y el evento simplemente no queda anotado. Es seguro desde varios hilos.
+    """
+
+    def __init__(self, path=None, limit=STORE_LOG_LIMIT):
+        self.path = Path(path) if path else store_state_dir() / "store.log"
+        self.limit = limit
+        self._lock = threading.Lock()
+
+    def write(self, app_id, text, level="info"):
+        lines = _log_lines(text)
+        if not lines:
+            return
+        prefix = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {level.upper():5} {app_id}: "
+        data = "".join(prefix + ln + "\n" for ln in lines).encode("utf-8", "replace")
+        with self._lock:
+            try:
+                self._append(data)
+            except OSError:
+                pass
+
+    def _append(self, data):
+        _mkdir_private(self.path.parent)
+        try:
+            if self.path.stat().st_size >= self.limit:
+                os.replace(self.path, self.path.with_name(self.path.name + ".1"))
+        except FileNotFoundError:
+            pass
+        fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        with os.fdopen(fd, "ab") as fh:
+            os.fchmod(fh.fileno(), 0o600)       # un archivo que ya existía con permisos más abiertos se aprieta
+            fh.write(data)
 
 
 def installed_snapshot():
@@ -710,8 +795,15 @@ FLATHUB_REPO_URL = "https://dl.flathub.org/repo/flathub.flatpakrepo"
 
 
 class StoreAPI:
-    def __init__(self):
+    # Los efectos de verdad (escribir el log en disco y lanzar notificaciones) los enciende solo main(): quien
+    # construye StoreAPI() a secas —las pruebas— no toca el log real del usuario ni le abre notificaciones.
+    log_file = None
+    notify_failures = False
+
+    def __init__(self, log_file=None, notify_failures=False):
         self.window = None
+        self.log_file = log_file
+        self.notify_failures = notify_failures
 
     def list(self):
         pacman_pkgs, flatpak_apps = installed_snapshot()
@@ -798,12 +890,25 @@ class StoreAPI:
         except Exception:
             pass
 
+    def _persist(self, app_id, text, level="info"):
+        sink = self.log_file
+        if sink:
+            sink.write(app_id, text, level)
+
     def _log(self, app_id, message):
+        self._persist(app_id, message)
         self._emit(app_id, "log", {"message": message})
 
     def _finish(self, app_id, action, ok, message="", external=False, reason=""):
+        if ok:
+            self._persist(app_id, f"{action}: ok" + (" (en la terminal)" if external else ""))
+        else:
+            why = reason or ("" if message in (T["err_install"], T["err_uninstall"]) else message)
+            self._persist(app_id, f"{action}: FAILED" + (f" — {why}" if why else ""), "error")
         self._emit(app_id, "finish", {"action": action, "ok": ok, "message": message, "external": external,
                                       "reason": reason})
+        if not ok and self.notify_failures:
+            self._notify_failure(app_id, action, message, reason)
 
     def _stream(self, app_id, proc, idle_timeout=180, tail=None):
         # idle_timeout: sin esto, un pkexec/pacman/flatpak colgado (esperando
@@ -853,6 +958,25 @@ class StoreAPI:
         except Exception:
             pass
 
+    def _notify_failure(self, app_id, action, message="", reason=""):
+        """Aviso de escritorio de un fallo, con el rojo del tema (urgency critical) durante 15 s. El cuerpo lleva el
+        nombre de la app y el motivo (el mismo que la tarjeta: la línea de error de pacman/flatpak, o el mensaje
+        propio si no es el genérico). Ese texto viene de fuera, así que se escapa el marcado que interpreta mako
+        (markup=1) y el «--» impide que un motivo que empiece por «-» se lea como opción de notify-send."""
+        name = (app_by_id(app_id) or {}).get("name") or app_id
+        head = T["notify_failed_uninstall" if action == "uninstall" else "notify_failed_install"].format(name=name)
+        why = reason or ("" if message in (T["err_install"], T["err_uninstall"]) else message)
+        body = head + (("\n" + why) if why else "")
+        cmd = ["notify-send", "-u", "critical", "-t", "15000", "-i", "dialog-error",
+               "--", "AvalOS Store", html_escape(body, quote=False)]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
+        except Exception as e:  # noqa: BLE001  (sin notify-send o colgado: el fallo ya está en la tarjeta y en el log)
+            self._persist(app_id, f"notify-send: {e}", "warn")
+            return
+        if r.returncode != 0:
+            self._persist(app_id, f"notify-send rc={r.returncode}: {(r.stderr or '').strip()}", "warn")
+
     def _ensure_flathub(self, app_id):
         """El remoto «flathub» tiene que existir en la instalación del USUARIO: las instalaciones de la
         tienda son --user. Si el instalador no pudo agregarlo (en el chroot no hay D-Bus y, sin --user,
@@ -872,6 +996,7 @@ class StoreAPI:
     def _do_install(self, app):
         app_id, name, source, pkg = app["id"], app["name"], app.get("source"), app.get("package", "")
         self._log(app_id, T["log_start_install"].format(name=name))
+        self._persist(app_id, f"start install source={source} package={pkg}")
         try:
             if source == "pacman":
                 if not shutil.which("pkexec"):
@@ -930,6 +1055,7 @@ class StoreAPI:
     def _do_uninstall(self, app):
         app_id, name, source, pkg = app["id"], app["name"], app.get("source"), app.get("package", "")
         self._log(app_id, T["log_start_uninstall"].format(name=name))
+        self._persist(app_id, f"start uninstall source={source} package={pkg}")
         try:
             if source in ("pacman", "aur"):
                 if not shutil.which("pkexec"):
@@ -1633,7 +1759,7 @@ def main():
     except Exception:
         pass
 
-    api = StoreAPI()
+    api = StoreAPI(log_file=StoreLog(), notify_failures=True)
     win = webview.create_window(
         title            = T["title"],
         html             = html,
