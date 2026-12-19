@@ -38,7 +38,8 @@ async function boot(installed) {
 }
 
 (async () => {
-  const [steam, lutris] = DATA.apps;     // steam: pacman, no instalado · lutris: pacman, instalado
+  // steam: pacman, no instalado · lutris: pacman, instalado · duck: Flatpak · flat: la entrada «flatpak» (pacman)
+  const [steam, lutris, duck, flat] = DATA.apps;
   const p = await boot([lutris.id]);
   check(p.errors.length === 0, 'la página carga sin errores de JavaScript');
   let c = p.card(steam.name);
@@ -94,6 +95,60 @@ async function boot(installed) {
   await p.emit({ appId: steam.id, event: 'finish', action: 'install', ok: true, message: 'ok', external: false, reason: '' });
   c = p.card(steam.name);
   check(!c.querySelector('.err-note') && !!c.querySelector('.installed-row'), 'éxito: sin nota de error y con sus botones de app instalada');
+  // ── Flatpak no está instalado: la tarjeta ofrece instalarlo y reintenta sola ──────────────────────
+  const NOFLATPAK = { appId: duck.id, event: 'finish', action: 'install', ok: false, message: STR.err_noflatpak, external: false, reason: '', needs: 'flatpak' };
+  await p.emit(NOFLATPAK);
+  c = p.card(duck.name);
+  check(c.querySelector('.err-reason').textContent === STR.err_noflatpak, 'sin Flatpak: la nota dice que Flatpak no está instalado');
+  check(c.querySelector('.btn-primary').textContent === STR.btn_install_flatpak, 'sin Flatpak: el botón pasa a «Instalar Flatpak» (no a Reintentar)');
+  const n0 = p.calls.length;
+  c.querySelector('.btn-primary').click(); await tick();
+  check(p.calls.length === n0 + 1 && JSON.stringify(p.calls.at(-1)) === JSON.stringify(['install', flat.id]), 'Instalar Flatpak: pide instalar la entrada «flatpak» del catálogo, no la app');
+  c = p.card(duck.name);
+  check(!c.querySelector('.err-note') && c.querySelector('.progress-row').textContent.includes(STR.status_installing_flatpak), 'mientras tanto la app dice «Instalando Flatpak primero…»');
+  check(!!p.card(flat.name).querySelector('.progress-row'), 'y la tarjeta de Flatpak muestra su propio progreso');
+  await p.emit({ appId: flat.id, event: 'log', message: '(1/3) installing flatpak' });
+  p.w.openModal(duck.id); await tick();
+  check(p.d.querySelector('pre.log').textContent.includes('installing flatpak'), 'el log de la app recibe también la salida de la instalación de Flatpak');
+  p.d.querySelector('.modal-close').click(); await tick();
+  const n1 = p.calls.length;
+  await p.emit({ appId: flat.id, event: 'finish', action: 'install', ok: true, message: 'ok', external: false, reason: '' });
+  check(p.calls.length === n1 + 1 && JSON.stringify(p.calls.at(-1)) === JSON.stringify(['install', duck.id]), 'Flatpak listo: la app se reintenta sola');
+  c = p.card(duck.name);
+  check(!!c.querySelector('.progress-row') && !c.querySelector('.err-note') && !c.querySelector('.progress-row').textContent.includes(STR.status_installing_flatpak), 'la app pasa a «instalando» normal');
+  check(!!p.card(flat.name).querySelector('.installed-row'), 'la tarjeta de Flatpak queda como instalada');
+  p.w.openModal(duck.id); await tick();
+  check(p.d.querySelector('pre.log').textContent.includes('installing flatpak'), 'al reintentar, el log conserva lo que dijo la instalación de Flatpak');
+  p.d.querySelector('.modal-close').click(); await tick();
+
+  // ── si Flatpak no se puede instalar: no se reintenta nada y se ve por qué ────────────────────────
+  const q = await boot([lutris.id]);
+  await q.emit(NOFLATPAK);
+  q.card(duck.name).querySelector('.btn-primary').click(); await tick();
+  const q0 = q.calls.length;
+  await q.emit({ appId: flat.id, event: 'finish', action: 'install', ok: false, message: STR.err_install, external: false, reason: 'failed retrieving file' });
+  check(q.calls.length === q0, 'Flatpak falla: no se reintenta la app');
+  c = q.card(duck.name);
+  check(c.querySelector('.err-reason').textContent === STR.err_flatpak_install + ' — failed retrieving file', 'Flatpak falla: la app muestra qué falló y por qué');
+  check(c.querySelector('.btn-primary').textContent === STR.btn_retry, 'Flatpak falla: el botón vuelve a Reintentar');
+
+  // ── dos apps esperando a Flatpak: se pide una sola vez y las dos se reintentan ───────────────────
+  const r = await boot([lutris.id]);
+  await r.emit(NOFLATPAK); await r.emit({ ...NOFLATPAK, appId: steam.id });
+  r.card(duck.name).querySelector('.btn-primary').click(); await tick();
+  r.card(steam.name).querySelector('.btn-primary').click(); await tick();
+  check(r.calls.filter((x) => x[1] === flat.id).length === 1, 'dos apps esperando: Flatpak se pide una sola vez');
+  const r0 = r.calls.length;
+  await r.emit({ appId: flat.id, event: 'finish', action: 'install', ok: true, message: 'ok', external: false, reason: '' });
+  check(r.calls.slice(r0).map((x) => x[1]).sort().join() === [duck.id, steam.id].sort().join(), 'Flatpak listo: las dos apps se reintentan');
+
+  // ── Flatpak ya instalado (p. ej. por fuera): un fallo viejo ofrece Reintentar, no instalarlo otra vez ──
+  const u = await boot([lutris.id, flat.id]);
+  await u.emit(NOFLATPAK);
+  check(u.card(duck.name).querySelector('.btn-primary').textContent === STR.btn_retry, 'Flatpak ya instalado: el botón es Reintentar');
+  check(p.errors.length === 0 && q.errors.length === 0 && r.errors.length === 0 && u.errors.length === 0, 'Flatpak: ningún error de JavaScript');
+
   check(p.errors.length === 0, 'ningún error de JavaScript durante toda la prueba');
   console.log('TODO OK');
+  process.exit(0);   // las páginas con una instalación «en curso» dejan su sondeo vivo: se sale a mano
 })();

@@ -1501,5 +1501,31 @@
       "es": "Captura y diseca tráfico en vivo o desde un archivo, con soporte profundo de protocolos y filtros de visualización potentes — la herramienta para cuando algo anda mal en la capa de red y necesitas evidencia real, no adivinar."
     },
     "flathub_id": "org.wireshark.Wireshark"
+  },
+  {
+    "id": "flatpak",
+    "name": "Flatpak",
+    "category": "utils",
+    "source": "pacman",
+    "package": "flatpak",
+    "exec": "flatpak",
+    "icon": "📦",
+    "developer": "Flatpak project",
+    "license": "LGPL-2.1-or-later",
+    "website": "https://flatpak.org",
+    "tags": [
+      "flathub",
+      "sandbox",
+      "paquetes",
+      "apps"
+    ],
+    "short_desc": {
+      "en": "What you need to install apps from Flathub, each one in its own sandbox.",
+      "es": "Lo que hace falta para instalar apps de Flathub, cada una en su propio sandbox."
+    },
+    "long_desc": {
+      "en": "The runtime behind Flathub: it installs apps that run isolated from the rest of the system and update on their own. Some of the store's apps (DuckStation, for one) come from there. After installing it, log out and back in so Flatpak apps show up in the launcher.",
+      "es": "El runtime detrás de Flathub: instala apps que corren aisladas del resto del sistema y se actualizan por su cuenta. Algunas apps de la tienda (DuckStation, por ejemplo) vienen de ahí. Tras instalarlo, cierra sesión y vuelve a entrar para que las apps de Flatpak aparezcan en el lanzador."
+    }
   }
 ]

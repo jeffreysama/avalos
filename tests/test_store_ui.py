@@ -69,7 +69,8 @@ class JavaScriptSyntax(unittest.TestCase):
 
 
 class Strings(unittest.TestCase):
-    NEW = ("status_failed_install", "status_failed_uninstall", "btn_retry", "btn_view_log")
+    NEW = ("status_failed_install", "status_failed_uninstall", "btn_retry", "btn_view_log",
+           "btn_install_flatpak", "status_installing_flatpak", "err_flatpak_install")
 
     def test_the_page_only_uses_strings_that_exist_in_every_language(self):
         used = set(re.findall(r"\bT\.([a-z_]+)\b", render("en")))
@@ -93,7 +94,8 @@ class Smoke(unittest.TestCase):
                 page.write_text(render(lang), encoding="utf-8")
                 data = Path(tmp) / "data.json"
                 data.write_text(json.dumps({"strings": STORE_MODULE.STRINGS[lang],
-                                            "apps": [catalog_app("steam"), catalog_app("lutris")]}), encoding="utf-8")
+                                            "apps": [catalog_app("steam"), catalog_app("lutris"),
+                                                     catalog_app("duckstation"), catalog_app("flatpak")]}), encoding="utf-8")
                 res = subprocess.run([NODE, str(UI_TEST), str(page), str(data), lang],
                                      capture_output=True, text=True, timeout=180)
                 self.assertEqual(res.returncode, 0, f"{lang}:\n{res.stdout[-1500:]}\n{res.stderr[-500:]}")

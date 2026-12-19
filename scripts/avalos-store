@@ -119,6 +119,8 @@ STRINGS = {
         "err_uninstall": "Removal failed, check the log above",
         "status_failed_install": "Install failed", "status_failed_uninstall": "Removal failed",
         "btn_retry": "Retry", "btn_view_log": "View log",
+        "btn_install_flatpak": "Install Flatpak", "status_installing_flatpak": "Installing Flatpak first…",
+        "err_flatpak_install": "Couldn't install Flatpak",
         "err_notfound": "App not found in the catalog",
         "err_nopkexec": "pkexec is not available",
         "err_noflatpak": "Flatpak is not installed",
@@ -156,6 +158,8 @@ STRINGS = {
         "err_uninstall": "Falló la desinstalación, revisa el log de arriba",
         "status_failed_install": "Falló la instalación", "status_failed_uninstall": "Falló la desinstalación",
         "btn_retry": "Reintentar", "btn_view_log": "Ver log",
+        "btn_install_flatpak": "Instalar Flatpak", "status_installing_flatpak": "Instalando Flatpak primero…",
+        "err_flatpak_install": "No se pudo instalar Flatpak",
         "err_notfound": "App no encontrada en el catálogo",
         "err_nopkexec": "pkexec no está disponible",
         "err_noflatpak": "Flatpak no está instalado",
@@ -193,6 +197,8 @@ STRINGS = {
         "err_uninstall": "卸载失败，请查看上方日志",
         "status_failed_install": "安装失败", "status_failed_uninstall": "卸载失败",
         "btn_retry": "重试", "btn_view_log": "查看日志",
+        "btn_install_flatpak": "安装 Flatpak", "status_installing_flatpak": "正在先安装 Flatpak…",
+        "err_flatpak_install": "无法安装 Flatpak",
         "err_notfound": "目录中未找到该应用",
         "err_nopkexec": "pkexec 不可用",
         "err_noflatpak": "未安装 Flatpak",
@@ -230,6 +236,8 @@ STRINGS = {
         "err_uninstall": "アンインストールに失敗しました。上のログを確認してください",
         "status_failed_install": "インストールに失敗", "status_failed_uninstall": "アンインストールに失敗",
         "btn_retry": "再試行", "btn_view_log": "ログを表示",
+        "btn_install_flatpak": "Flatpak をインストール", "status_installing_flatpak": "先に Flatpak をインストール中…",
+        "err_flatpak_install": "Flatpak をインストールできませんでした",
         "err_notfound": "カタログにこのアプリが見つかりません",
         "err_nopkexec": "pkexec が利用できません",
         "err_noflatpak": "Flatpak がインストールされていません",
@@ -899,14 +907,15 @@ class StoreAPI:
         self._persist(app_id, message)
         self._emit(app_id, "log", {"message": message})
 
-    def _finish(self, app_id, action, ok, message="", external=False, reason=""):
+    def _finish(self, app_id, action, ok, message="", external=False, reason="", needs=""):
         if ok:
             self._persist(app_id, f"{action}: ok" + (" (en la terminal)" if external else ""))
         else:
             why = reason or ("" if message in (T["err_install"], T["err_uninstall"]) else message)
             self._persist(app_id, f"{action}: FAILED" + (f" — {why}" if why else ""), "error")
+        # needs: lo que falta para que el reintento sirva («flatpak»): la tarjeta ofrece instalarlo en vez de «Reintentar».
         self._emit(app_id, "finish", {"action": action, "ok": ok, "message": message, "external": external,
-                                      "reason": reason})
+                                      "reason": reason, "needs": needs})
         if not ok and self.notify_failures:
             self._notify_failure(app_id, action, message, reason)
 
@@ -1020,7 +1029,7 @@ class StoreAPI:
                     self._notify(msg)
             elif source == "flatpak":
                 if not shutil.which("flatpak"):
-                    self._finish(app_id, "install", False, T["err_noflatpak"])
+                    self._finish(app_id, "install", False, T["err_noflatpak"], needs="flatpak")
                     return
                 self._ensure_flathub(app_id)
                 proc = subprocess.Popen(
@@ -1254,6 +1263,7 @@ let STATE = {
   apps: [], installedIds: new Set(), lang: 'en', hasFlatpak: true, hasAurHelper: null,
   category: 'all', query: '', openAppId: null, progress: {}, logs: {}, iconCache: {}, iconPending: {},
   detailsFetching: new Set(),
+  after: { flatpak: [] },   // apps que fallaron por falta de Flatpak y esperan a que se instale
 };
 let pollTimer = null;
 
@@ -1430,7 +1440,8 @@ function buildActionArea(appId) {
     const dot = document.createElement('span'); dot.className = 'dot';
     const label = document.createElement('span');
     label.textContent = prog.status === 'external' ? T.done_external
-      : (prog.action === 'uninstall' ? T.status_uninstalling : T.status_installing);
+      : (prog.waiting === 'flatpak' ? T.status_installing_flatpak
+        : (prog.action === 'uninstall' ? T.status_uninstalling : T.status_installing));
     wrap.appendChild(dot); wrap.appendChild(label);
     if (prog.status === 'external') {
       // La terminal del AUR es externa: si se cerró sin instalar, nada resuelve este estado y la tarjeta
@@ -1467,9 +1478,16 @@ function buildActionArea(appId) {
     return withNote(wrap);
   }
 
+  // Si el fallo fue «Flatpak no está instalado», reintentar no sirve de nada: el botón instala Flatpak (una entrada más
+  // del catálogo, por pacman) y, cuando termina bien, reintenta esta app solo.
+  const needsFlatpak = failed && prog.needs === 'flatpak' && !STATE.installedIds.has('flatpak');
   const btn = document.createElement('button');
-  btn.className = 'btn btn-primary'; btn.textContent = failed ? T.btn_retry : T.btn_install;
-  btn.addEventListener('click', (e) => { e.stopPropagation(); doInstall(appId); });
+  btn.className = 'btn btn-primary';
+  btn.textContent = needsFlatpak ? T.btn_install_flatpak : (failed ? T.btn_retry : T.btn_install);
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (needsFlatpak) doInstallFlatpakFirst(appId); else doInstall(appId);
+  });
   wrap.appendChild(btn);
   return withNote(wrap);
 }
@@ -1641,12 +1659,44 @@ function renderModal() {
   }
 }
 
-async function doInstall(appId) {
+async function doInstall(appId, keepLog) {
   STATE.progress[appId] = { status: 'installing', action: 'install' };
-  STATE.logs[appId] = [];
+  if (!keepLog) STATE.logs[appId] = [];
   renderGrid();
   if (STATE.openAppId === appId) renderModal();
   try { await window.pywebview.api.install(appId); } catch (e) {}
+}
+
+// «Flatpak no está instalado» se arregla ahí mismo: se instala el paquete (entrada «flatpak» del catálogo) y, si sale
+// bien, se reintenta la app. Mientras, la tarjeta dice «Instalando Flatpak primero…» y su log recibe lo de pacman.
+async function doInstallFlatpakFirst(appId) {
+  if (!STATE.after.flatpak.includes(appId)) STATE.after.flatpak.push(appId);
+  STATE.progress[appId] = { status: 'installing', action: 'install', waiting: 'flatpak' };
+  STATE.logs[appId] = [];
+  const running = STATE.progress.flatpak && STATE.progress.flatpak.status === 'installing';
+  if (!running) {
+    STATE.progress.flatpak = { status: 'installing', action: 'install' };
+    STATE.logs.flatpak = [];
+  }
+  renderGrid();
+  if (STATE.openAppId === appId) renderModal();
+  if (running) return;
+  try { await window.pywebview.api.install('flatpak'); } catch (e) {}
+}
+
+function resumeAfterFlatpak(packet) {
+  const waiting = STATE.after.flatpak.splice(0);
+  if (packet.ok) {
+    STATE.hasFlatpak = true;
+    waiting.forEach((id) => doInstall(id, true));
+    return;
+  }
+  // Si Flatpak no se pudo instalar, no se reintenta nada: cada app que esperaba muestra por qué.
+  const why = T.err_flatpak_install + (packet.reason ? ' — ' + packet.reason : '');
+  for (const id of waiting) {
+    STATE.progress[id] = { status: 'error', action: 'install', message: T.err_flatpak_install, reason: why };
+    if (STATE.openAppId === id) renderModal();
+  }
 }
 
 async function doUninstall(appId) {
@@ -1670,13 +1720,22 @@ function onBackendEvent(packet) {
     if (!STATE.logs[appId]) STATE.logs[appId] = [];
     STATE.logs[appId].push(packet.message);
     if (STATE.openAppId === appId) renderModal();
+    if (appId === 'flatpak') {            // lo que instala Flatpak también se ve en el log de las apps que esperan
+      for (const id of STATE.after.flatpak) {
+        if (!STATE.logs[id]) STATE.logs[id] = [];
+        STATE.logs[id].push(packet.message);
+        if (STATE.openAppId === id) renderModal();
+      }
+    }
   } else if (packet.event === 'finish') {
     const status = packet.external ? 'external' : (packet.ok ? 'done' : 'error');
-    STATE.progress[appId] = { status: status, message: packet.message, action: packet.action, reason: packet.reason || '' };
+    STATE.progress[appId] = { status: status, message: packet.message, action: packet.action, reason: packet.reason || '',
+                              needs: packet.needs || '' };
     if (packet.ok && !packet.external) {
       if (packet.action === 'install') STATE.installedIds.add(appId);
       if (packet.action === 'uninstall') STATE.installedIds.delete(appId);
     }
+    if (appId === 'flatpak' && packet.action === 'install' && STATE.after.flatpak.length) resumeAfterFlatpak(packet);
     renderGrid();
     if (STATE.openAppId === appId) renderModal();
     ensurePolling();
