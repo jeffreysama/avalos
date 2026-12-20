@@ -8,6 +8,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -167,6 +168,90 @@ class FlathubCheck(unittest.TestCase):
         status, key, args, _ = self.run_with(1, "")
         self.assertEqual((status, key), ("skip", "d-error"))
         self.assertIn("err", args)
+
+
+class MirrorsCheck(unittest.TestCase):
+    """La lista de mirrors avisa a partir de 60 días (antes eran 120 y el mirrorlist de la instalación, con 109, salía
+    OK) y dice si lo que falta es el temporizador de reflector, que es lo habitual en una instalación hecha a mano."""
+
+    def setUp(self):
+        self.doc = load_doctor()
+        self.etc = Path(tempfile.mkdtemp(prefix="avalos-etc-"))
+        self.addCleanup(shutil.rmtree, self.etc, True)
+        (self.etc / "pacman.d").mkdir()
+        self.calls = []
+        patcher = mock.patch.object(self.doc, "ETC", self.etc)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def listing(self, days):
+        f = self.etc / "pacman.d" / "mirrorlist"
+        f.write_text("Server = https://example.invalid/$repo/os/$arch\n", encoding="utf-8")
+        t = time.time() - days * 86400 - 3600                 # una hora de margen: int(edad) da exactamente «days»
+        os.utime(f, (t, t))
+
+    def timer(self, out, rc=0):
+        def fake(cmd, timeout=6):
+            self.calls.append(list(cmd))
+            return rc, out
+        patcher = mock.patch.object(self.doc, "_run", fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_recent_list_is_ok_without_asking_systemd(self):
+        self.listing(7)
+        self.timer("enabled\n")
+        self.assertEqual(self.doc.chk_mirrors(), ("ok", "d-mirrors-ok", {"days": 7}, None))
+        self.assertEqual(self.calls, [])
+
+    def test_the_limit_is_sixty_days(self):
+        self.assertEqual(self.doc.MIRRORS_STALE_DAYS, 60)
+        self.timer("enabled\n")
+        self.listing(60)
+        self.assertEqual(self.doc.chk_mirrors()[:2], ("ok", "d-mirrors-ok"))
+        self.listing(61)
+        self.assertEqual(self.doc.chk_mirrors()[:2], ("warn", "d-mirrors-warn"))
+
+    def test_the_list_a_hand_made_install_keeps_for_months_now_warns(self):
+        self.listing(109)
+        self.timer("disabled\n")
+        self.assertEqual(self.doc.chk_mirrors(), ("warn", "d-mirrors-notimer", {"days": 109}, None))
+
+    def test_a_stale_list_with_the_timer_off_or_missing_says_how_to_turn_it_on(self):
+        self.listing(200)
+        for out, rc in (("disabled\n", 1), ("masked\n", 1), ("static\n", 0), ("", 1)):
+            with self.subTest(state=out.strip() or "not installed"):
+                self.timer(out, rc)
+                self.assertEqual(self.doc.chk_mirrors()[:2], ("warn", "d-mirrors-notimer"))
+        self.assertEqual(self.calls[-1], ["systemctl", "is-enabled", "reflector.timer"])
+
+    def test_a_stale_list_with_the_timer_on_points_at_the_service(self):
+        self.listing(200)
+        self.timer("enabled\n")
+        self.assertEqual(self.doc.chk_mirrors(), ("warn", "d-mirrors-warn", {"days": 200}, None))
+
+    def test_a_missing_list_is_a_failure(self):
+        self.timer("enabled\n")
+        self.assertEqual(self.doc.chk_mirrors(), ("fail", "d-mirrors-missing", {}, None))
+
+    def test_the_texts_exist_in_every_language_with_the_same_placeholders(self):
+        for lang in LANGS:
+            table = self.doc.STRINGS[lang]
+            for key in ("d-mirrors-ok", "d-mirrors-warn", "d-mirrors-notimer"):
+                with self.subTest(lang=lang, key=key):
+                    self.assertEqual(set(re.findall(r"\{(\w+)\}", table[key])), {"days"})
+                    text = table[key].format(days=109)
+                    self.assertNotRegex(text, r"[{}]")
+                    self.assertIn("109", text)
+
+    def test_the_warnings_name_reflector_and_the_notimer_one_carries_both_commands(self):
+        for lang in LANGS:
+            table = self.doc.STRINGS[lang]
+            with self.subTest(lang=lang):
+                self.assertIn("reflector.timer", table["d-mirrors-warn"])
+                self.assertIn("systemctl status reflector.service", table["d-mirrors-warn"])
+                self.assertIn("sudo systemctl enable --now reflector.timer", table["d-mirrors-notimer"])
+                self.assertIn("sudo systemctl start reflector.service", table["d-mirrors-notimer"])
 
 
 class Registration(unittest.TestCase):

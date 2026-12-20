@@ -127,7 +127,8 @@ STRINGS = {
         "d-pacnew-ok": "None pending",
         "d-pacnew-warn": "{n} unreviewed file(s), e.g. {first}: compare them with pacdiff",
         "d-mirrors-ok": "Updated {days} day(s) ago",
-        "d-mirrors-warn": "Not updated for {days} days: slow or dead mirrors (reflector)",
+        "d-mirrors-warn": "Not updated for {days} days even though reflector.timer is on: check systemctl status reflector.service",
+        "d-mirrors-notimer": "Not updated for {days} days and reflector.timer is not enabled: run sudo systemctl enable --now reflector.timer, then sudo systemctl start reflector.service to refresh now",
         "d-mirrors-missing": "/etc/pacman.d/mirrorlist is missing",
         "d-units-ok": "No failed units",
         "d-units-warn": "{n} failed unit(s): {names}",
@@ -227,7 +228,8 @@ STRINGS = {
         "d-pacnew-ok": "Ninguno pendiente",
         "d-pacnew-warn": "{n} archivo(s) sin revisar, p. ej. {first}: compáralos con pacdiff",
         "d-mirrors-ok": "Actualizados hace {days} día(s)",
-        "d-mirrors-warn": "Sin actualizar hace {days} días: mirrors lentos o caídos (reflector)",
+        "d-mirrors-warn": "Sin actualizar hace {days} días aunque reflector.timer está activo: revisa systemctl status reflector.service",
+        "d-mirrors-notimer": "Sin actualizar hace {days} días y reflector.timer no está habilitado: ejecuta sudo systemctl enable --now reflector.timer y luego sudo systemctl start reflector.service para renovar ahora",
         "d-mirrors-missing": "Falta /etc/pacman.d/mirrorlist",
         "d-units-ok": "Ninguna unidad fallida",
         "d-units-warn": "{n} unidad(es) fallida(s): {names}",
@@ -327,7 +329,8 @@ STRINGS = {
         "d-pacnew-ok": "没有待处理的文件",
         "d-pacnew-warn": "{n} 个文件尚未处理，例如 {first}：请用 pacdiff 比较",
         "d-mirrors-ok": "{days} 天前更新",
-        "d-mirrors-warn": "已 {days} 天未更新：镜像可能很慢或已失效 (reflector)",
+        "d-mirrors-warn": "已 {days} 天未更新，尽管 reflector.timer 已启用：请查看 systemctl status reflector.service",
+        "d-mirrors-notimer": "已 {days} 天未更新，且 reflector.timer 未启用：运行 sudo systemctl enable --now reflector.timer，再运行 sudo systemctl start reflector.service 立即刷新",
         "d-mirrors-missing": "缺少 /etc/pacman.d/mirrorlist",
         "d-units-ok": "没有失败的单元",
         "d-units-warn": "{n} 个失败的单元：{names}",
@@ -427,7 +430,8 @@ STRINGS = {
         "d-pacnew-ok": "未処理のものはありません",
         "d-pacnew-warn": "未確認のファイルが {n} 件（例：{first}）：pacdiff で比較してください",
         "d-mirrors-ok": "{days} 日前に更新",
-        "d-mirrors-warn": "{days} 日間更新されていません：ミラーが遅い、または停止している可能性があります (reflector)",
+        "d-mirrors-warn": "reflector.timer は有効ですが {days} 日間更新されていません：systemctl status reflector.service を確認してください",
+        "d-mirrors-notimer": "{days} 日間更新されておらず、reflector.timer も有効ではありません：sudo systemctl enable --now reflector.timer を実行し、続けて sudo systemctl start reflector.service で今すぐ更新してください",
         "d-mirrors-missing": "/etc/pacman.d/mirrorlist がありません",
         "d-units-ok": "失敗したユニットはありません",
         "d-units-warn": "失敗したユニットが {n} 件：{names}",
@@ -698,13 +702,25 @@ def chk_pacnew():
     return R("warn", "d-pacnew-warn", n=len(found), first=sorted(found)[0])
 
 
+# reflector.timer (lo habilita el instalador) renueva la lista cada semana: dos meses sin cambios no es un mirrorlist
+# «tranquilo», es que algo no corre. Antes el umbral era de 120 días y un sistema con la lista de la instalación (109
+# días) salía OK.
+MIRRORS_STALE_DAYS = 60
+
+
 def chk_mirrors():
     try:
         age = (time.time() - (ETC / "pacman.d" / "mirrorlist").stat().st_mtime) / 86400
     except OSError:
         return R("fail", "d-mirrors-missing")
     days = int(age)
-    return R("warn", "d-mirrors-warn", days=days) if days > 120 else R("ok", "d-mirrors-ok", days=days)
+    if days <= MIRRORS_STALE_DAYS:
+        return R("ok", "d-mirrors-ok", days=days)
+    # Lista vieja: casi siempre es que el temporizador no está habilitado (instalación a mano, reflector sin instalar).
+    # Se dice cuál es el caso para que el aviso traiga la solución en vez de un «revisa los mirrors».
+    if _run(["systemctl", "is-enabled", "reflector.timer"])[1].strip() != "enabled":
+        return R("warn", "d-mirrors-notimer", days=days)
+    return R("warn", "d-mirrors-warn", days=days)
 
 
 def chk_units():
