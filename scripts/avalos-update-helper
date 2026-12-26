@@ -831,6 +831,23 @@ def _verificar_contra_manifest(src_rel: str, contenido: bytes, hashes: dict[str,
     return None
 
 
+def _recargar_systemd_si_hace_falta(destinos):
+    """Un drop-in nuevo en /etc/systemd no lo ve systemd hasta recargar: sin esto reflector.service correría con la
+    definición vieja (y systemctl avisaría «changed on disk») hasta el próximo arranque. Solo en el sistema real.
+    Si la recarga falla se avisa (no es un fallo de la sync: los archivos ya están escritos)."""
+    if SYNC_ROOT != Path("/") or not any(d.startswith("/etc/systemd/") for d in destinos):
+        return
+    try:
+        rc = subprocess.run(["systemctl", "daemon-reload"], check=False, timeout=30).returncode
+        motivo = None if rc == 0 else f"systemctl salió con {rc}"
+    except (OSError, subprocess.SubprocessError) as e:
+        motivo = str(e)
+    if motivo is None:
+        _out("systemd recargado (daemon-reload): el drop-in de reflector ya vale.")
+    else:
+        _out(f"aviso: no se pudo recargar systemd ({motivo}) — el drop-in vale desde el próximo arranque.")
+
+
 def cmd_sync_system_files(args: argparse.Namespace) -> None:
     """Sincroniza SOLO rutas de sistema (root:root) contra jeffreysama/
     avalos@AVALOS_SYNC_REF (commit pineado, verificado contra
@@ -924,6 +941,9 @@ def cmd_sync_system_files(args: argparse.Namespace) -> None:
         # cambio quedaban desprotegidas.
         ("configs/pacman/avalos-os-release-save.hook", "/etc/pacman.d/hooks/avalos-os-release-save.hook", 0o644),
         ("configs/pacman/avalos-os-release-restore.hook", "/etc/pacman.d/hooks/avalos-os-release-restore.hook", 0o644),
+        # reflector.service (con --save) reescribe la lista de mirrors cada semana: este drop-in le vuelve a poner el mirror
+        # de respaldo que el instalador añade al instalar. systemd no lo ve hasta recargar: al terminar se hace daemon-reload.
+        ("configs/systemd/avalos-reflector-fallback.conf", "/etc/systemd/system/reflector.service.d/avalos-fallback.conf", 0o644),
     ]
 
     # Fail closed: sin manifiesto verificable, no se escribe NADA (ver
@@ -936,6 +956,7 @@ def cmd_sync_system_files(args: argparse.Namespace) -> None:
         )
 
     fallas = 0
+    escritos = []
     for src_rel, dest, mode in manifest:
         url = f"{REPO_RAW}/{src_rel}"
         try:
@@ -954,9 +975,12 @@ def cmd_sync_system_files(args: argparse.Namespace) -> None:
         try:
             _escribir_atomico(SYNC_ROOT / dest.lstrip("/"), contenido, mode)
             _out(f"actualizado: {dest}")
+            escritos.append(dest)
         except OSError as e:
             _out(f"aviso: no se pudo escribir {dest}: {e}")
             fallas += 1
+
+    _recargar_systemd_si_hace_falta(escritos)
 
     # Código != 0 si algo no se actualizó: antes el helper salía con 0 igual, y la GUI («qué hay de nuevo»)
     # daba por sincronizadas las configs aunque no lo estuvieran.

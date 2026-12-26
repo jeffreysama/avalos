@@ -376,6 +376,64 @@ class SyncSystemFiles(HelperCase):
 
 
 # ── 5. apply-aur: el NOPASSWD temporal es lo más delicado del helper ────────────────────────────────────
+class SystemdReload(HelperCase):
+    """Un drop-in recién sincronizado no vale hasta `systemctl daemon-reload`. NUNCA se llama al systemctl real:
+    subprocess.run va sustituido siempre que SYNC_ROOT finge ser «/»."""
+
+    DROPIN = "/etc/systemd/system/reflector.service.d/avalos-fallback.conf"
+
+    def reload(self, destinos, root="/", result=0):
+        calls = []
+
+        def fake(cmd, **kw):
+            calls.append((cmd, kw.get("timeout")))
+            if isinstance(result, BaseException):
+                raise result
+            return SimpleNamespace(returncode=result)
+
+        buf = io.StringIO()
+        with (mock.patch.object(self.h, "SYNC_ROOT", Path(root)),
+              mock.patch.object(self.h.subprocess, "run", fake), contextlib.redirect_stdout(buf)):
+            self.h._recargar_systemd_si_hace_falta(destinos)
+        return calls, buf.getvalue()
+
+    def test_it_reloads_once_only_when_something_under_etc_systemd_was_written(self):
+        calls, out = self.reload(["/usr/local/bin/avalos-store", self.DROPIN, "/etc/systemd/system/otro.service"])
+        self.assertEqual(calls, [(["systemctl", "daemon-reload"], 30)])
+        self.assertIn("systemd recargado", out)
+        for destinos in ([], ["/usr/local/bin/avalos-store", "/etc/pacman.d/hooks/x.hook", "/usr/share/etc/systemd/x"]):
+            with self.subTest(destinos=destinos):
+                self.assertEqual(self.reload(destinos), ([], ""))
+
+    def test_a_test_or_chroot_root_never_touches_the_real_systemd(self):
+        self.assertEqual(self.reload([self.DROPIN], root=str(self.root)), ([], ""))
+
+    def test_a_failed_reload_is_said_and_never_raised(self):
+        for result in (1, OSError("no hay systemctl"), subprocess.TimeoutExpired("systemctl", 30)):
+            with self.subTest(result=result):
+                _calls, out = self.reload([self.DROPIN], result=result)
+                self.assertIn("aviso: no se pudo recargar systemd", out)
+                self.assertNotIn("systemd recargado", out)
+
+    def test_the_sync_hands_over_what_it_really_wrote(self):
+        entries = helper_sync_entries()
+        repo = {src: f"contenido de {src}\n".encode() for src, _d, _m in entries}
+        manifest = "".join(f"{hashlib.sha256(data).hexdigest()}  {src}\n" for src, data in repo.items()).encode()
+        dropin_src = next(src for src, dest, _m in entries if dest == self.DROPIN)
+        for missing in (None, dropin_src):
+            def fake_get(url, *a, **kw):
+                rel = url[len(self.h.REPO_RAW) + 1:]
+                if rel == missing:
+                    raise OSError("HTTP 404")
+                return manifest if rel == "configs/MANIFEST.sha256" else repo[rel]
+
+            with (self.subTest(missing=missing), mock.patch.object(self.h, "_descargar", side_effect=fake_get),
+                  mock.patch.object(self.h, "_recargar_systemd_si_hace_falta") as reload):
+                code, out = self.run_main("sync-system-files")
+                self.assertEqual(code, 0 if missing is None else 3, out)
+                reload.assert_called_once_with([dest for src, dest, _m in entries if src != missing])
+
+
 class ApplyAur(HelperCase):
     def setUp(self):
         super().setUp()

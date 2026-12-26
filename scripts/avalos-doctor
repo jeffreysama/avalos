@@ -24,6 +24,7 @@ import json
 import os
 import pwd
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -129,6 +130,7 @@ STRINGS = {
         "d-mirrors-ok": "Updated {days} day(s) ago",
         "d-mirrors-warn": "Not updated for {days} days even though reflector.timer is on: check systemctl status reflector.service",
         "d-mirrors-notimer": "Not updated for {days} days and reflector.timer is not enabled: run sudo systemctl enable --now reflector.timer, then sudo systemctl start reflector.service to refresh now",
+        "d-mirrors-nosave": "Not updated for {days} days: reflector.timer runs, but /etc/xdg/reflector/reflector.conf has no --save line, so reflector never writes the list. Add the line --save /etc/pacman.d/mirrorlist and run sudo systemctl start reflector.service",
         "d-mirrors-missing": "/etc/pacman.d/mirrorlist is missing",
         "d-units-ok": "No failed units",
         "d-units-warn": "{n} failed unit(s): {names}",
@@ -230,6 +232,7 @@ STRINGS = {
         "d-mirrors-ok": "Actualizados hace {days} día(s)",
         "d-mirrors-warn": "Sin actualizar hace {days} días aunque reflector.timer está activo: revisa systemctl status reflector.service",
         "d-mirrors-notimer": "Sin actualizar hace {days} días y reflector.timer no está habilitado: ejecuta sudo systemctl enable --now reflector.timer y luego sudo systemctl start reflector.service para renovar ahora",
+        "d-mirrors-nosave": "Sin actualizar hace {days} días: reflector.timer corre, pero /etc/xdg/reflector/reflector.conf no tiene la línea --save y reflector nunca guarda la lista. Añade la línea --save /etc/pacman.d/mirrorlist y ejecuta sudo systemctl start reflector.service",
         "d-mirrors-missing": "Falta /etc/pacman.d/mirrorlist",
         "d-units-ok": "Ninguna unidad fallida",
         "d-units-warn": "{n} unidad(es) fallida(s): {names}",
@@ -331,6 +334,7 @@ STRINGS = {
         "d-mirrors-ok": "{days} 天前更新",
         "d-mirrors-warn": "已 {days} 天未更新，尽管 reflector.timer 已启用：请查看 systemctl status reflector.service",
         "d-mirrors-notimer": "已 {days} 天未更新，且 reflector.timer 未启用：运行 sudo systemctl enable --now reflector.timer，再运行 sudo systemctl start reflector.service 立即刷新",
+        "d-mirrors-nosave": "已 {days} 天未更新：reflector.timer 在运行，但 /etc/xdg/reflector/reflector.conf 中没有 --save 行，reflector 从不写入列表。请添加 --save /etc/pacman.d/mirrorlist 一行，然后运行 sudo systemctl start reflector.service",
         "d-mirrors-missing": "缺少 /etc/pacman.d/mirrorlist",
         "d-units-ok": "没有失败的单元",
         "d-units-warn": "{n} 个失败的单元：{names}",
@@ -432,6 +436,7 @@ STRINGS = {
         "d-mirrors-ok": "{days} 日前に更新",
         "d-mirrors-warn": "reflector.timer は有効ですが {days} 日間更新されていません：systemctl status reflector.service を確認してください",
         "d-mirrors-notimer": "{days} 日間更新されておらず、reflector.timer も有効ではありません：sudo systemctl enable --now reflector.timer を実行し、続けて sudo systemctl start reflector.service で今すぐ更新してください",
+        "d-mirrors-nosave": "{days} 日間更新されていません：reflector.timer は動いていますが、/etc/xdg/reflector/reflector.conf に --save 行がないため reflector は一覧を保存しません。--save /etc/pacman.d/mirrorlist の行を追加し、sudo systemctl start reflector.service を実行してください",
         "d-mirrors-missing": "/etc/pacman.d/mirrorlist がありません",
         "d-units-ok": "失敗したユニットはありません",
         "d-units-warn": "失敗したユニットが {n} 件：{names}",
@@ -708,6 +713,24 @@ def chk_pacnew():
 MIRRORS_STALE_DAYS = 60
 
 
+def _reflector_saves():
+    """¿Trae reflector.conf una opción --save activa? True/False; None si el archivo no se puede leer. Sin --save
+    reflector solo imprime la lista: el servicio corre y /etc/pacman.d/mirrorlist no cambia. Se lee como reflector
+    (shlex, con # de comentario): una línea comentada no cuenta."""
+    try:
+        text = (ETC / "xdg" / "reflector" / "reflector.conf").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        try:
+            tokens = shlex.split(line, comments=True)
+        except ValueError:
+            continue
+        if any(t == "--save" or t.startswith("--save=") for t in tokens):
+            return True
+    return False
+
+
 def chk_mirrors():
     try:
         age = (time.time() - (ETC / "pacman.d" / "mirrorlist").stat().st_mtime) / 86400
@@ -720,6 +743,10 @@ def chk_mirrors():
     # Se dice cuál es el caso para que el aviso traiga la solución en vez de un «revisa los mirrors».
     if _run(["systemctl", "is-enabled", "reflector.timer"])[1].strip() != "enabled":
         return R("warn", "d-mirrors-notimer", days=days)
+    # Temporizador en marcha y lista vieja: o falta --save en reflector.conf (el instalador lo dejaba sin él: reflector
+    # corría cada semana e imprimía la lista sin guardarla) o el servicio falla.
+    if _reflector_saves() is False:
+        return R("warn", "d-mirrors-nosave", days=days)
     return R("warn", "d-mirrors-warn", days=days)
 
 

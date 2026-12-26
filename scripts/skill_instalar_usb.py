@@ -19,7 +19,7 @@ import linecache
 import os
 import sys
 
-BUNDLE_SOURCE_SHA256 = "7330f23b18227745d04f60c5df12749d39dad15f70ad76178fe1905908a2abff"
+BUNDLE_SOURCE_SHA256 = "5e2e0d6d9c5d9a93a1591cffa88cca1325d4190b353beb92b8b31022cc391ca5"
 
 # nombre del módulo -> (¿es paquete?, ruta de origen, código fuente). Las rutas son las del repo, para que los
 # errores y los tracebacks apunten a scripts/avalos_installer/… y no a este archivo.
@@ -2154,7 +2154,7 @@ def run_command(cmd: list[str], timeout: int = 30) -> tuple[int, str, str]:
 '''),
     # ── avalos_installer/desktop/__init__.py (0 líneas)
     'avalos_installer.desktop': (True, 'avalos_installer/desktop/__init__.py', r''''''),
-    # ── avalos_installer/desktop/hyprland.py (305 líneas)
+    # ── avalos_installer/desktop/hyprland.py (331 líneas)
     'avalos_installer.desktop.hyprland': (False, 'avalos_installer/desktop/hyprland.py', r'''"""
 desktop/hyprland.py — configuración completa del escritorio (Hyprland,
 SDDM, Waybar, Mako, Rofi, Kitty, GTK, fastfetch) del sistema recién
@@ -2184,6 +2184,34 @@ import translations
 
 from avalos_installer.core.config import MOUNT_ROOT, MIRROR_COUNTRIES, read_config, VCONSOLE_TO_XKB
 from avalos_installer.core.session import InstallSession
+
+
+# reflector.timer renueva la lista de mirrors cada semana. Dos cosas hacen falta para que de verdad la renueve:
+#  1. --save en reflector.conf: reflector.service no le pasa NINGUNA opción en la línea de comandos, las lee de ese
+#     archivo, y sin --save reflector solo imprime la lista (el temporizador corría y /etc/pacman.d/mirrorlist
+#     seguía igual: la lista de la instalación se quedaba meses);
+#  2. el mirror de respaldo que mirrors.py añade al final de la lista (multilib completo) se perdería en la primera
+#     reescritura: un drop-in de systemd lo vuelve a poner tras cada ejecución (data en configs/, como los hooks).
+REFLECTOR_DROPIN_CONFIG = "systemd/avalos-reflector-fallback.conf"
+REFLECTOR_DROPIN_TARGET = "etc/systemd/system/reflector.service.d/avalos-fallback.conf"
+
+
+def reflector_conf_text() -> str:
+    return (f"--save /etc/pacman.d/mirrorlist\n--country {MIRROR_COUNTRIES}\n"
+            "--latest 10\n--sort rate\n--protocol https\n")
+
+
+def write_reflector_config(session: InstallSession) -> None:
+    """reflector.conf del sistema instalado y el drop-in que conserva el mirror de respaldo. Sin el drop-in en el
+    live no hay fallback embebido (principio del proyecto): se avisa y la config queda igual."""
+    ref_conf = MOUNT_ROOT / "etc" / "xdg" / "reflector" / "reflector.conf"
+    ref_conf.parent.mkdir(parents=True, exist_ok=True)
+    ref_conf.write_text(reflector_conf_text())
+    dropin = read_config(REFLECTOR_DROPIN_CONFIG)
+    if dropin:
+        session.write_file(REFLECTOR_DROPIN_TARGET, dropin)
+    else:
+        session.log(session.t("log-reflector-fallback-missing"), "warn")
 
 
 def configure_hyprland(session: InstallSession, user: str, gpu_info: dict,
@@ -2437,9 +2465,7 @@ export XDG_SESSION_TYPE=wayland
 
     session.chown_r(f"/home/{user}", user)
 
-    ref_conf = MOUNT_ROOT / "etc" / "xdg" / "reflector" / "reflector.conf"
-    ref_conf.parent.mkdir(parents=True, exist_ok=True)
-    ref_conf.write_text(f"--country {MIRROR_COUNTRIES}\n--latest 10\n--sort rate\n--protocol https\n")
+    write_reflector_config(session)
     session.run_chroot(["systemctl", "enable", "reflector.timer"])
 
     linger = MOUNT_ROOT / "etc/systemd/system/avalos-enable-linger.service"

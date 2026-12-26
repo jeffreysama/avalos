@@ -103,6 +103,7 @@ RUTAS = [
     "configs/pacman/avalos-lsb-release.hook",
     "configs/pacman/avalos-os-release-save.hook",
     "configs/pacman/avalos-os-release-restore.hook",
+    "configs/systemd/avalos-reflector-fallback.conf",
 ]
 PIN_FILES = ["scripts/avalos-update-helper", "scripts/avalos-update"]
 HELPER = "scripts/avalos-update-helper"

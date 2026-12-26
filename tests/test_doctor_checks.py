@@ -234,10 +234,57 @@ class MirrorsCheck(unittest.TestCase):
         self.timer("enabled\n")
         self.assertEqual(self.doc.chk_mirrors(), ("fail", "d-mirrors-missing", {}, None))
 
+    def conf(self, text):
+        d = self.etc / "xdg" / "reflector"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "reflector.conf").write_text(text, encoding="utf-8")
+
+    def test_a_stale_list_with_the_timer_on_and_no_save_says_why(self):
+        self.listing(100)
+        self.timer("enabled\n")
+        for text in ("", "--country SV,US\n--latest 10\n--sort rate\n", "# --save /etc/pacman.d/mirrorlist\n",
+                     "  #--save /etc/pacman.d/mirrorlist\n--protocol https  # --save\n", "--save-nada /x\n"):
+            with self.subTest(conf=text):
+                self.conf(text)
+                self.assertEqual(self.doc.chk_mirrors(), ("warn", "d-mirrors-nosave", {"days": 100}, None))
+
+    def test_any_form_of_save_points_at_the_service_instead(self):
+        self.listing(100)
+        self.timer("enabled\n")
+        for text in ("--save /etc/pacman.d/mirrorlist\n", "--save=/etc/pacman.d/mirrorlist\n",
+                     "--latest 10\n--save\n/etc/pacman.d/mirrorlist\n", "--latest 10 --save /etc/pacman.d/mirrorlist\n",
+                     "--country 'sin cerrar\n--save /etc/pacman.d/mirrorlist\n"):
+            with self.subTest(conf=text):
+                self.conf(text)
+                self.assertEqual(self.doc.chk_mirrors()[:2], ("warn", "d-mirrors-warn"))
+
+    def test_a_conf_that_cannot_be_read_is_not_blamed_on_save(self):
+        self.listing(100)
+        self.timer("enabled\n")
+        (self.etc / "xdg" / "reflector" / "reflector.conf").mkdir(parents=True)     # leerlo da OSError
+        self.assertEqual(self.doc.chk_mirrors()[:2], ("warn", "d-mirrors-warn"))
+
+    def test_the_timer_being_off_comes_first_and_a_recent_list_needs_nothing(self):
+        self.conf("--latest 10\n")
+        self.listing(100)
+        self.timer("disabled\n")
+        self.assertEqual(self.doc.chk_mirrors()[:2], ("warn", "d-mirrors-notimer"))
+        self.listing(3)
+        self.timer("enabled\n")
+        self.assertEqual(self.doc.chk_mirrors()[:2], ("ok", "d-mirrors-ok"))
+
+    def test_the_nosave_text_carries_the_line_to_add_and_the_command(self):
+        for lang in LANGS:
+            text = self.doc.STRINGS[lang]["d-mirrors-nosave"]
+            with self.subTest(lang=lang):
+                for needle in ("reflector.timer", "/etc/xdg/reflector/reflector.conf",
+                               "--save /etc/pacman.d/mirrorlist", "sudo systemctl start reflector.service"):
+                    self.assertIn(needle, text)
+
     def test_the_texts_exist_in_every_language_with_the_same_placeholders(self):
         for lang in LANGS:
             table = self.doc.STRINGS[lang]
-            for key in ("d-mirrors-ok", "d-mirrors-warn", "d-mirrors-notimer"):
+            for key in ("d-mirrors-ok", "d-mirrors-warn", "d-mirrors-notimer", "d-mirrors-nosave"):
                 with self.subTest(lang=lang, key=key):
                     self.assertEqual(set(re.findall(r"\{(\w+)\}", table[key])), {"days"})
                     text = table[key].format(days=109)
