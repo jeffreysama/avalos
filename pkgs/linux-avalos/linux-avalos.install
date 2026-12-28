@@ -8,8 +8,21 @@ _kernel_version() {
     done | sort -zV | tail -zn1 | tr -d '\0'
 }
 
+# El gancho de mkinitcpio aparta el preset como .pacsave en cada cambio de versión (no es igual a su plantilla) y el
+# paquete pone el nuevo: la copia vieja se quedaba para siempre y AvalOS Doctor la marcaba. Si lo único distinto es la
+# versión en ALL_kver es nuestra copia anterior y sobra; con cualquier otro cambio es del usuario y se conserva.
+_remove_old_preset_copy() {
+    local _preset="/etc/mkinitcpio.d/${1}.preset"
+    local _no_version='s|^ALL_kver="/usr/lib/modules/[^/"]*/vmlinuz"$|ALL_kver=|'
+    [[ -f "$_preset" && -f "$_preset.pacsave" ]] || return 0
+    if [[ "$(sed "$_no_version" "$_preset")" == "$(sed "$_no_version" "$_preset.pacsave")" ]]; then
+        rm -f "$_preset.pacsave" && echo "   Copia antigua de ${1}.preset eliminada (solo cambiaba la versión)."
+    fi
+}
+
 post_install() {
     local _pkgbase="linux-avalos"
+    _remove_old_preset_copy "${_pkgbase}"
     echo ":: AvalOS — Generando initramfs para ${_pkgbase}…"
     local _mkinitcpio_ok=false
     if command -v mkinitcpio &>/dev/null; then
