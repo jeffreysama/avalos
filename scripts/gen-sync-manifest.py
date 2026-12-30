@@ -91,6 +91,7 @@ RUTAS = [
     "configs/waybar/config.jsonc",
     "configs/waybar/style.css",
     "configs/mako/config",
+    "configs/TEMPLATE-HISTORY.sha256",
     "configs/kitty/kitty.conf",
     "configs/rofi/config.rasi",
     "configs/rofi/powermenu.sh",

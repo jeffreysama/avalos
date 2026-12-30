@@ -919,6 +919,8 @@ def cmd_sync_system_files(args: argparse.Namespace) -> None:
         ("configs/waybar/config.jsonc", "/usr/share/avalos/configs/waybar/config.jsonc", 0o644),
         ("configs/waybar/style.css", "/usr/share/avalos/configs/waybar/style.css", 0o644),
         ("configs/mako/config", "/usr/share/avalos/configs/mako/config", 0o644),
+        # sha256 de cada versión de las plantillas: con él el Doctor reconoce las configs que nadie editó.
+        ("configs/TEMPLATE-HISTORY.sha256", "/usr/share/avalos/configs/TEMPLATE-HISTORY.sha256", 0o644),
         ("configs/kitty/kitty.conf", "/usr/share/avalos/configs/kitty/kitty.conf", 0o644),
         ("configs/rofi/config.rasi", "/usr/share/avalos/configs/rofi/config.rasi", 0o644),
         ("configs/rofi/powermenu.sh", "/usr/share/avalos/configs/rofi/powermenu.sh", 0o644),

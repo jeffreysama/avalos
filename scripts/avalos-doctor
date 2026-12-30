@@ -2,14 +2,17 @@
 # ── AvalOS — avalos-doctor ──────────────────────────────────────────
 # Chequeo de salud del sistema en un clic: disco y btrfs, kernel y archivos de
 # arranque, paquetes, GPU y drivers de juegos, red y las propias apps de AvalOS.
-# SOLO LEE: no necesita root, no cambia nada y no abre pkexec. Lo único que
-# puede hacer es abrir otra app de AvalOS (Actualizaciones o Restaurar) cuando
-# el hallazgo se arregla ahí.
+# Los chequeos SOLO LEEN: no necesita root y no abre pkexec. Puede abrir otra app
+# de AvalOS (Actualizaciones o Restaurar) cuando el hallazgo se arregla ahí.
+# La única escritura es explícita (--fix-configs o el botón «Actualizar»):
+# cambia por la plantilla actual las configs de tu ~/.config que siguen siendo
+# una versión antigua que nunca tocaste, guardando copia. Las demás no se tocan.
 #
 # Un motor, dos caras:
 #   avalos-doctor            ventana (pywebview); sin pantalla cae a la consola
 #   avalos-doctor --text     informe en consola
 #   avalos-doctor --json     lo mismo en JSON (soporte, scripts)
+#   avalos-doctor --fix-configs  pone al día las configs antiguas sin cambios
 # Código de salida de la consola: 0 todo bien · 1 hay avisos · 2 hay fallos.
 #
 # Cada chequeo corre en su propio hilo con tope de tiempo y NUNCA tira el
@@ -20,6 +23,7 @@
 # python-gobject (ya instalados por el instalador); sin ellos --text sigue andando.
 import argparse
 import grp
+import hashlib
 import json
 import os
 import pwd
@@ -46,6 +50,23 @@ MODULES_DIR = Path("/usr/lib/modules")
 PACMAN_LOCK = Path("/var/lib/pacman/db.lck")
 BIN_DIR = Path("/usr/local/bin")
 APPS_DIR = Path("/usr/share/applications")
+TEMPLATES_DIR = Path("/usr/share/avalos/configs")          # las trae y actualiza la sync
+CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "avalos"
+# (archivo en ~/.config, plantilla en TEMPLATES_DIR). Solo las que el instalador copia sin más; hyprpaper.conf lo
+# reescribe el selector de fondos, los de GTK nwg-look y fastfetch tiene su propio comando (avalos-language).
+USER_CONFIGS = (
+    ("hypr/hyprland.lua", "hyprland/hyprland_conf_lua.template"),
+    ("hypr/hypridle.conf", "hyprland/hypridle.conf"),
+    ("hypr/hyprlock.conf", "hyprland/hyprlock.conf"),
+    ("waybar/config.jsonc", "waybar/config.jsonc"),
+    ("waybar/style.css", "waybar/style.css"),
+    ("mako/config", "mako/config"),
+    ("kitty/kitty.conf", "kitty/kitty.conf"),
+    ("rofi/config.rasi", "rofi/config.rasi"),
+    ("rofi/scripts/powermenu.sh", "rofi/powermenu.sh"),
+    ("MangoHud/MangoHud.conf", "mangohud/MangoHud.conf"),
+)
 ICON_DIR = Path("/usr/share/icons/hicolor/scalable/apps")
 
 KERNEL_PKGS = ("linux", "linux-lts", "linux-zen", "linux-hardened",
@@ -160,6 +181,16 @@ STRINGS = {
         "d-apps-ok": "{n} apps installed with their launcher entries",
         "d-apps-warn": "Missing: {missing}",
         "d-sync-ok": "Both point to {sha}",
+        "t-user-configs": "Your configs",
+        "d-configs-ok": "{current} up to date · {edited} customised (left as they are)",
+        "d-configs-old": "Older versions with no changes of yours: {files}. Update them here or with avalos-doctor --fix-configs (a copy is kept).",
+        "d-configs-none": "No AvalOS configs in this account",
+        "d-configs-nodata": "No template data yet: update AvalOS first",
+        "a-fix-configs": "Update",
+        "a-fix-confirm": "Confirm",
+        "configs-fixed": "Updated: {files}. Previous copies in {path}. Log out and back in to apply.",
+        "configs-failed": "Could not update: {files}.",
+        "configs-nothing": "Nothing to update.",
         "d-sync-mismatch": "avalos-update-helper ({a}) and avalos-update ({b}) point to different versions: copy both together",
         "d-build-ok": "Installed from build {build}",
         "d-build-none": "No build stamp: development ISO, or installed before AvalOS Version (nothing to fix)",
@@ -262,6 +293,16 @@ STRINGS = {
         "d-apps-ok": "{n} apps instaladas con su entrada de menú",
         "d-apps-warn": "Faltan: {missing}",
         "d-sync-ok": "Ambos apuntan a {sha}",
+        "t-user-configs": "Tus configuraciones",
+        "d-configs-ok": "{current} al día · {edited} personalizadas (no se tocan)",
+        "d-configs-old": "Versiones antiguas sin cambios tuyos: {files}. Actualízalas aquí o con avalos-doctor --fix-configs (se guarda copia).",
+        "d-configs-none": "No hay configs de AvalOS en esta cuenta",
+        "d-configs-nodata": "Aún no hay datos de las plantillas: actualiza AvalOS primero",
+        "a-fix-configs": "Actualizar",
+        "a-fix-confirm": "Confirmar",
+        "configs-fixed": "Actualizadas: {files}. Copia de las anteriores en {path}. Cierra sesión y vuelve a entrar para aplicarlas.",
+        "configs-failed": "No se pudo actualizar: {files}.",
+        "configs-nothing": "No había nada que actualizar.",
         "d-sync-mismatch": "avalos-update-helper ({a}) y avalos-update ({b}) apuntan a versiones distintas: cópialos juntos",
         "d-build-ok": "Instalado desde el build {build}",
         "d-build-none": "Sin sello de build: ISO de desarrollo, o instalado antes de AvalOS Version (no hay nada que arreglar)",
@@ -364,6 +405,16 @@ STRINGS = {
         "d-apps-ok": "已安装 {n} 个应用及其菜单入口",
         "d-apps-warn": "缺少：{missing}",
         "d-sync-ok": "两者都指向 {sha}",
+        "t-user-configs": "你的配置文件",
+        "d-configs-ok": "{current} 个已是最新 · {edited} 个经过自定义（保持不变）",
+        "d-configs-old": "以下是你未改动过的旧版本：{files}。可在此处更新，或运行 avalos-doctor --fix-configs（会保留副本）。",
+        "d-configs-none": "此帐户中没有 AvalOS 配置文件",
+        "d-configs-nodata": "尚无模板数据：请先更新 AvalOS",
+        "a-fix-configs": "更新",
+        "a-fix-confirm": "确认",
+        "configs-fixed": "已更新：{files}。旧文件副本位于 {path}。请注销后重新登录以应用。",
+        "configs-failed": "无法更新：{files}。",
+        "configs-nothing": "没有需要更新的内容。",
         "d-sync-mismatch": "avalos-update-helper（{a}）和 avalos-update（{b}）指向不同版本：请一起复制",
         "d-build-ok": "安装自构建 {build}",
         "d-build-none": "没有构建标记：开发版 ISO，或安装于 AvalOS Version 之前（无需处理）",
@@ -466,6 +517,16 @@ STRINGS = {
         "d-apps-ok": "{n} 個のアプリがメニュー項目付きでインストール済み",
         "d-apps-warn": "不足：{missing}",
         "d-sync-ok": "どちらも {sha} を指しています",
+        "t-user-configs": "あなたの設定ファイル",
+        "d-configs-ok": "{current} 件は最新 · {edited} 件はカスタマイズ済み（そのまま）",
+        "d-configs-old": "変更されていない古い版：{files}。ここか avalos-doctor --fix-configs で更新できます（コピーを保存します）。",
+        "d-configs-none": "このアカウントには AvalOS の設定ファイルがありません",
+        "d-configs-nodata": "テンプレート情報がまだありません。先に AvalOS を更新してください",
+        "a-fix-configs": "更新",
+        "a-fix-confirm": "確認",
+        "configs-fixed": "更新しました：{files}。以前のコピーは {path} にあります。ログアウトして再度ログインすると反映されます。",
+        "configs-failed": "更新できませんでした：{files}。",
+        "configs-nothing": "更新するものはありません。",
         "d-sync-mismatch": "avalos-update-helper（{a}）と avalos-update（{b}）が別のバージョンを指しています：2 つを一緒にコピーしてください",
         "d-build-ok": "ビルド {build} からインストール済み",
         "d-build-none": "ビルド情報がありません：開発版 ISO、または AvalOS Version より前のインストールです（対処は不要です）",
@@ -987,6 +1048,113 @@ def chk_sync():
 # Agentes de autenticación de polkit conocidos (nombre del ejecutable). Sin uno corriendo, pkexec falla con
 # «Error creating textual authentication agent… /dev/tty» (código 127) y ni la tienda ni Actualizar pueden
 # pedir permisos. En Arch hyprpolkitagent vive en /usr/lib/hyprpolkitagent/ (fuera del PATH).
+# hyprland.lua lleva dos valores propios de cada equipo: el bloque de GPU (lo reescribe avalos-gpu-env al arrancar) y
+# la distribución de teclado. Se quitan para comparar y se vuelven a poner en la plantilla nueva.
+_GPU_BLOCK_RE = re.compile(r"-- AVALOS_GPU_ENV_START\n.*?\n-- AVALOS_GPU_ENV_END", re.S)
+_KB_LAYOUT_RE = re.compile(r'(\bkb_layout\s*=\s*)"([^"\n]*)"')
+
+
+def _hypr_values(text):
+    """(texto como plantilla, bloque de GPU, teclado) de un hyprland.lua del instalador; None si no tiene esa forma."""
+    blocks, layouts = _GPU_BLOCK_RE.findall(text), _KB_LAYOUT_RE.findall(text)
+    if len(blocks) != 1 or len(layouts) != 1:
+        return None
+    template = _KB_LAYOUT_RE.sub(r'\1"%%KEYMAP%%"', _GPU_BLOCK_RE.sub("%%GPU_ENV%%", text))
+    return template, blocks[0], layouts[0][1]
+
+
+def _template_history():
+    """{plantilla: {sha256 de cada versión que ha tenido}}; None si este sistema aún no tiene el archivo."""
+    text = _read(TEMPLATES_DIR / "TEMPLATE-HISTORY.sha256")
+    history = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and not line.startswith("#"):
+            history.setdefault(parts[1], set()).add(parts[0])
+    return history or None
+
+
+def _config_state(rel, template_rel, history):
+    """('current'|'edited'|'old'|'skip', contenido nuevo si es 'old'). 'old' = una versión antigua que nadie tocó."""
+    path, template = CONFIG_DIR / rel, TEMPLATES_DIR / template_rel
+    try:
+        # un enlace (el archivo o su carpeta) son dotfiles que gestiona el usuario: ni se miran
+        if path.resolve() != CONFIG_DIR.resolve() / rel or not path.is_file() or not template.is_file():
+            return "skip", None
+        mine, new = path.read_bytes(), template.read_bytes()
+        if rel == "hypr/hyprland.lua":
+            values = _hypr_values(mine.decode("utf-8"))
+            if values is None:
+                return "edited", None
+            mine = values[0].encode("utf-8")
+            if mine == new:
+                return "current", None
+            rendered = new.decode("utf-8").replace("%%GPU_ENV%%", values[1]).replace("%%KEYMAP%%", values[2])
+        elif mine == new:
+            return "current", None
+        else:
+            rendered = None
+    except UnicodeDecodeError:
+        return "edited", None
+    except OSError:
+        return "skip", None
+    if hashlib.sha256(mine).hexdigest() not in history.get(template_rel, ()):
+        return "edited", None
+    return "old", new if rendered is None else rendered.encode("utf-8")
+
+
+def chk_user_configs():
+    history = _template_history()
+    if history is None:
+        return R("skip", "d-configs-nodata")
+    states = {rel: _config_state(rel, tpl, history)[0] for rel, tpl in USER_CONFIGS}
+    old = [rel for rel, state in states.items() if state == "old"]
+    if old:
+        return R("warn", "d-configs-old", "fix-configs", files=", ".join(old))
+    current, edited = (sum(1 for v in states.values() if v == k) for k in ("current", "edited"))
+    if not current + edited:
+        return R("skip", "d-configs-none")
+    return R("ok", "d-configs-ok", current=current, edited=edited)
+
+
+def fix_configs():
+    """Pone la plantilla actual en las configs 'old' (con copia). Devuelve (actualizadas, carpeta de copias, fallos)."""
+    history = _template_history() or {}
+    backup = STATE_DIR / "config-backups" / time.strftime("%Y%m%d-%H%M%S")
+    updated, failed = [], []
+    for rel, template_rel in USER_CONFIGS:
+        state, new = _config_state(rel, template_rel, history)
+        if state != "old":
+            continue
+        path = CONFIG_DIR / rel
+        tmp = path.with_name(path.name + ".avalos-tmp")
+        try:
+            (backup / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, backup / rel)                  # sin copia no se toca
+            st = path.stat()
+            tmp.write_bytes(new)
+            shutil.copymode(path, tmp)                        # powermenu.sh sigue siendo ejecutable
+            if os.geteuid() == 0:                             # con sudo el archivo no puede quedar de root
+                os.chown(tmp, st.st_uid, st.st_gid)
+            os.replace(tmp, path)
+            updated.append(rel)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            failed.append(rel)
+    return updated, backup, failed
+
+
+def fix_configs_message(T, result):
+    updated, backup, failed = result
+    parts = []
+    if updated:
+        where = str(backup).replace(str(Path.home()), "~", 1)
+        parts.append(T["configs-fixed"].format(files=", ".join(updated), path=where))
+    if failed:
+        parts.append(T["configs-failed"].format(files=", ".join(failed)))
+    return " ".join(parts) or T["configs-nothing"]
+
+
 _POLKIT_AGENTS = frozenset({
     "hyprpolkitagent", "polkit-gnome-authentication-agent-1", "polkit-kde-authentication-agent-1",
     "polkit-mate-authentication-agent-1", "mate-polkit", "lxqt-policykit-agent", "lxpolkit", "xfce-polkit",
@@ -1065,6 +1233,7 @@ CHECKS = [
     ("build", "avalos", chk_build, False),
     ("apps", "avalos", chk_apps, False),
     ("sync", "avalos", chk_sync, False),
+    ("user-configs", "avalos", chk_user_configs, False),
 ]
 
 # ── Motor: corre todo en paralelo y arma el informe ya traducido ───────────
@@ -1091,8 +1260,11 @@ def run_checks(lang=None, network=True):
         except Exception as e:  # noqa: BLE001 — un chequeo roto no puede tirar el informe
             status, key, args, action = "skip", "d-error", {"err": f"{type(e).__name__}: {e}"[:100]}, None
         act = None
-        if action in OPEN_WHITELIST and status in ("warn", "fail"):
-            act = {"app": action, "label": T[OPEN_WHITELIST[action]]}
+        if status in ("warn", "fail"):
+            if action in OPEN_WHITELIST:
+                act = {"app": action, "label": T[OPEN_WHITELIST[action]]}
+            elif action == "fix-configs":
+                act = {"fix": "configs", "label": T["a-fix-configs"]}
         findings.append({"id": cid, "group": group, "gname": T["g-" + group], "status": status,
                          "title": T["t-" + cid], "detail": _fmt(T, key, args), "action": act})
     pool.shutdown(wait=False, cancel_futures=True)  # un hilo colgado no frena el informe
@@ -1168,6 +1340,11 @@ class DoctorAPI:
             return True
         except OSError:
             return False
+
+    def fix_configs(self):
+        with self._lock:                                      # dos pulsaciones no corren a la vez
+            result = fix_configs()
+        return {"ok": not result[2], "msg": fix_configs_message(STRINGS[LANG], result)}
 
     def close(self):
         if self.window:
@@ -1282,7 +1459,8 @@ const fmt = (s, o) => String(s).replace(/\{(\w+)\}/g, (m, k) => (k in o ? o[k] :
 let busy = false, toastTimer = null;
 
 function row(f) {
-  const act = f.action ? `<button class="btn" data-app="${esc(f.action.app)}">${esc(f.action.label)}</button>` : '';
+  const a = f.action;
+  const act = !a ? '' : `<button class="btn" data-${a.fix ? 'fix' : 'app'}="${esc(a.fix || a.app)}">${esc(a.label)}</button>`;
   return `<div class="row st-${esc(f.status)}"><span class="dot"></span><div class="info">` +
          `<div class="ttl">${esc(f.title)}<span class="grp">${esc(f.gname)}</span></div>` +
          `<div class="det">${esc(f.detail)}</div></div>${act}</div>`;
@@ -1346,9 +1524,25 @@ el('closeBtn').textContent = T['close'];
 el('runBtn').addEventListener('click', run);
 el('copyBtn').addEventListener('click', copyReport);
 el('closeBtn').addEventListener('click', () => pywebview.api.close());
+async function fixConfigs(btn) {
+  if (busy) return;
+  if (!btn.dataset.armed) {          // escribe en tu ~/.config: la primera pulsación solo pide confirmar
+    btn.dataset.armed = '1';
+    btn.textContent = T['a-fix-confirm'];
+    return;
+  }
+  btn.disabled = true;
+  let r;
+  try { r = await pywebview.api.fix_configs(); } catch (e) { r = {msg: String(e)}; }
+  await run();
+  if (r && r.msg) toast(r.msg);
+}
+
 document.addEventListener('click', e => {
   const b = e.target.closest('button[data-app]');
   if (b) pywebview.api.open_app(b.dataset.app);
+  const fix = e.target.closest('button[data-fix]');
+  if (fix) fixConfigs(fix);
 });
 window.addEventListener('pywebviewready', run);
 </script>
@@ -1395,15 +1589,25 @@ def _gui():
 
 def main(argv=None):
     global LANG
-    ap = argparse.ArgumentParser(prog="avalos-doctor", description="AvalOS system health check (read-only).")
+    ap = argparse.ArgumentParser(prog="avalos-doctor", description="AvalOS system health check (read-only except --fix-configs).")
     ap.add_argument("--text", action="store_true", help="print the report to the console")
     ap.add_argument("--json", action="store_true", help="print the report as JSON")
     ap.add_argument("--gui", action="store_true", help="force the window")
+    ap.add_argument("--fix-configs", action="store_true",
+                    help="update the configs in ~/.config that are an old AvalOS template you never changed")
     ap.add_argument("--no-network", action="store_true", help="skip the checks that need Internet")
     ap.add_argument("--lang", choices=_SUPPORTED, help="language of the report")
     a = ap.parse_args(argv)
     if a.lang:
         LANG = a.lang
+    if a.fix_configs:
+        T = STRINGS[LANG]
+        if _template_history() is None:
+            print(T["d-configs-nodata"])
+            return 1
+        result = fix_configs()
+        print(fix_configs_message(T, result))
+        return 1 if result[2] else 0
     has_display = bool(os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"))
     if a.gui or (not a.text and not a.json and has_display):
         return _gui()
