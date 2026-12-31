@@ -25,6 +25,7 @@ except ImportError:      # CI lo instala (python3-yaml); sin él estas pruebas s
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "build-kernel.yml"
 CLEANUP_STEP = "Limpiar paquetes anteriores del release"
+VERSION_STEP = "Obtener ultima version estable"
 COMPAT_STEP = "Compilar linux-avalos-compat (x86-64-v2)"
 EXPRESSIONS = {"env.REPO_TAG": "kernel-repo", "env.AVALOS_REPO": "owner/avalos"}
 
@@ -118,6 +119,60 @@ class ReleaseCleanup(unittest.TestCase):
         current = "linux-avalos-7.2.11-1-x86_64.pkg.tar.zst"
         res, deleted = self.run_step([current, "avalos-7.2.11-1-x86_64.pkg.tar.zst"], local_files=[current])
         self.assertEqual(deleted, ["avalos-7.2.11-1-x86_64.pkg.tar.zst"])
+
+
+# Contesta como curl -o: escribe CURL_BODY en el archivo pedido, o falla como una red caída.
+FAKE_CURL = """#!/bin/sh
+echo "$@" >> "$CURL_LOG"
+[ -n "$CURL_FAIL" ] && exit 28
+while [ $# -gt 0 ]; do
+  if [ "$1" = "-o" ]; then printf '%s' "$CURL_BODY" > "$2"; fi
+  shift
+done
+"""
+
+
+@unittest.skipUnless(yaml and shutil.which("jq"), "falta PyYAML o jq")
+class KernelVersionStep(unittest.TestCase):
+    """El paso que decide qué kernel se compila, ejecutado de verdad con un `curl` falso.
+
+    Antes, si Arch no respondía, usaba una versión fija escrita en el workflow: como al publicar se borran los
+    paquetes anteriores, esa versión vieja «no estaba publicada», se compilaba y sustituía a la nueva."""
+
+    def run_step(self, body="", fail=False, manual=""):
+        with tempfile.TemporaryDirectory() as tmp:
+            curl = Path(tmp, "curl")
+            curl.write_text(FAKE_CURL)
+            curl.chmod(0o755)
+            output, log = Path(tmp, "output"), Path(tmp, "curl.log")
+            output.write_text("")
+            env = {"PATH": tmp + os.pathsep + os.environ["PATH"], "TMPDIR": tmp, "GITHUB_OUTPUT": str(output),
+                   "INPUT_KERNEL_VERSION": manual, "CURL_BODY": body, "CURL_LOG": str(log)}
+            if fail:
+                env["CURL_FAIL"] = "1"
+            res = subprocess.run(["bash", "-e", "-c", resolve(load_step(VERSION_STEP)["run"], tmp)],
+                                 env=env, capture_output=True, text=True, timeout=60)
+            calls = log.read_text() if log.exists() else ""
+            return res.returncode, output.read_text(), res.stdout + res.stderr, calls
+
+    def test_it_takes_the_version_arch_ships(self):
+        code, output, log, calls = self.run_step('{"results":[{"pkgver":"7.3.12.arch1"}]}')
+        self.assertEqual((code, output), (0, "kernel_ver=7.3.12\n"), log)
+        self.assertIn("--retry-all-errors", calls)
+
+    def test_without_an_answer_from_arch_nothing_is_built(self):
+        cases = {"sin red": {"fail": True}, "sin resultados": {"body": '{"results":[]}'},
+                 "no es JSON": {"body": "<html>mantenimiento</html>"}, "vacío": {"body": ""}}
+        for name, kw in cases.items():
+            with self.subTest(name=name):
+                code, output, log, _calls = self.run_step(**kw)
+                self.assertNotEqual(code, 0, log)
+                self.assertEqual(output, "", "ningún job posterior debe recibir una versión")
+                self.assertIn("no se compila nada", log)
+
+    def test_a_hand_typed_version_does_not_need_arch(self):
+        code, output, log, calls = self.run_step(fail=True, manual="7.3.11")
+        self.assertEqual((code, output, calls), (0, "kernel_ver=7.3.11\n", ""), log)
 
 
 @unittest.skipUnless(yaml, "falta PyYAML")

@@ -33,7 +33,6 @@ env:
   MARCH_COMPAT: x86-64-v2
   PKGBUILD_DIR: pkgs/linux-avalos
   FW_PKGBUILD_DIR: pkgs/linux-avalos-firmware
-  FALLBACK_KERNEL_VER: "7.3.9"
 
 jobs:
   check-version:
@@ -78,9 +77,13 @@ jobs:
             # propio ciclo de pruebas en vez de lo ultimo recien salido de
             # kernel.org que Arch todavia ni toco. API documentada en
             # ArchWiki "Official repositories web interface".
-            ARCH_PKGVER=$(curl -fsSL --max-time 15 \
-              "https://archlinux.org/packages/search/json/?name=linux&repo=Core&arch=x86_64" 2>/dev/null \
-              | jq -r '.results[0].pkgver // empty' 2>/dev/null || true)
+            # A un archivo (no a una tubería): así un reintento no deja restos del intento fallido en el JSON.
+            ARCH_PKGVER=""
+            API_JSON=$(mktemp)
+            if curl -fsSL --max-time 15 --retry 3 --retry-delay 20 --retry-all-errors -o "$API_JSON" \
+              "https://archlinux.org/packages/search/json/?name=linux&repo=Core&arch=x86_64"; then
+              ARCH_PKGVER=$(jq -r '.results[0].pkgver // empty' "$API_JSON" 2>/dev/null || true)
+            fi
 
             if [[ -n "$ARCH_PKGVER" ]]; then
               # El pkgver real de Arch trae el sufijo ".archN" (ej:
@@ -92,9 +95,12 @@ jobs:
               echo "Version segun el paquete 'linux' de Arch (core): $ARCH_PKGVER -> $KERNEL_VER"
             fi
 
+            # Sin versión de respaldo, a propósito: una fija envejece, y como al publicar se borran los paquetes
+            # anteriores, el cron compilaba ese kernel viejo y borraba el nuevo. Sin respuesta no se compila nada:
+            # este job falla (GitHub lo avisa) y los demás dependen de él.
             if [[ -z "$KERNEL_VER" ]]; then
-              echo "No se pudo consultar la API de Arch, usando version de fallback: ${{ env.FALLBACK_KERNEL_VER }}"
-              KERNEL_VER="${{ env.FALLBACK_KERNEL_VER }}"
+              echo "::error::Arch no respondió con la versión de 'linux': no se compila nada. Reintenta el workflow, o lánzalo a mano con kernel_version."
+              exit 1
             fi
 
             echo "Version detectada: $KERNEL_VER"
